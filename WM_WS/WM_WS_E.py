@@ -24,6 +24,7 @@ def read_key():
 
 REASON_TXT = {"TIEMPO": "tiempo cumplido", "MANUAL_WS": "finalizado desde la WS", "FUGA": "fuga/avería",
               "BLOQUEO": "bloqueada por Central", "MONITOR": "monitor caído", "CENTRAL": "parada por Central",
+              "FO": "finalizado por el operario",
               "INTERRUMPIDO": "engine interrumpido"}
 
 class Outbox:
@@ -96,6 +97,10 @@ class Engine:
             return ("AVERIADA (sin monitor)", "red")
         if self.ko:
             return ("KO · fuga/avería simulada", "red")
+        if self.session and self.session.get("paused"):
+            s = self.session
+            return (f"PARADO por el operario · {s['volume']:.2f} L · {s['ticks']}/{s['duration']} s · op {s['op']}",
+                    "yellow")
         if self.session:
             s = self.session
             return (f"REGANDO · {s['flow']:.1f} L/min · {s['volume']:.2f} L · {s['ticks']}/{s['duration']} s · op {s['op']}", "green")
@@ -165,6 +170,8 @@ class Engine:
                 if self.session and m.get("req_id") in (self.session["req_id"], "", None):
                     self.say(f"WM_Central ordena PARAR el riego ({m.get('reason')})", "yellow")
                     self.end_session(m.get("reason") or "CENTRAL")
+        elif t in ("PAUSE", "RESUME"):
+            self.on_pause(m)
         elif t == "BLOCK":
             with self.lock:
                 self.blocked = True
@@ -201,6 +208,24 @@ class Engine:
             self.persist_session()
             self.say(f"Riego AUTORIZADO por Central (req {req_id}, operario {self.session['op']}, {dur} s): "
                      f"ELECTROVÁLVULA ABIERTA", "green")
+        self.show_status_change()
+
+    def on_pause(self, m):
+        """Parar (cerrar electroválvula sin terminar el riego) o reanudarlo, por orden del operario."""
+        pause = m.get("t") == "PAUSE"
+        with self.lock:
+            s = self.session
+            if not s or s["req_id"] != m.get("req_id") or bool(s.get("paused")) == pause:
+                return
+            s["paused"] = pause
+            s["flow"] = 0.0
+            self.persist_session()
+            self.say(f"El operario ha {'PARADO' if pause else 'REANUDADO'} el riego {s['req_id']}: ELECTROVÁLVULA "
+                     f"{'CERRADA' if pause else 'ABIERTA'} ({s['volume']:.2f} L, {s['ticks']}/{s['duration']} s)",
+                     "yellow" if pause else "green")
+            self.bus.send_sync(T_EVT, {"t": "PAUSED" if pause else "RESUMED", "ws": self.ws_id,
+                                       "req_id": s["req_id"], "volume": round(s["volume"], 3),
+                                       "elapsed": s["ticks"]}, key=self.ws_id)
         self.show_status_change()
 
     # --- riego
@@ -240,7 +265,7 @@ class Engine:
             nxt += 1
             with self.lock:
                 s = self.session
-                if not s:
+                if not s or s.get("paused"):      # parado: el tiempo y el volumen no avanzan
                     continue
                 s["ticks"] += 1
                 s["flow"] = random.uniform(9.0, 13.0)          # caudalímetro simulado (L/min)

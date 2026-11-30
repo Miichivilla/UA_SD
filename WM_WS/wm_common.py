@@ -152,10 +152,10 @@ def connect(host, port, timeout=5):
     return FramedConn(s, (host, port))
 
 # ============================================================================ 3. Kafka
-T_REQ = "wm.requests"        # FO / WS (riego manual) -> Central : peticiones de riego
-T_CMD = "wm.ws.commands"     # Central -> Engine : START, STOP, BLOCK, ACTIVATE, DENIED
-T_EVT = "wm.ws.events"       # Engine -> Central : START_ACK/NACK, TELEMETRY, END
-T_FO = "wm.fo.notify"        # Central -> FO : INFO, AUTHORIZED, DENIED, TELEMETRY, INCIDENT, END
+T_REQ = "wm.requests"        # FO / WS (riego manual) -> Central : REQ; FO -> Central : PAUSE, RESUME, STOP
+T_CMD = "wm.ws.commands"     # Central -> Engine : START, STOP, PAUSE, RESUME, BLOCK, ACTIVATE, DENIED
+T_EVT = "wm.ws.events"       # Engine -> Central : START_ACK/NACK, TELEMETRY, PAUSED, RESUMED, END
+T_FO = "wm.fo.notify"        # Central -> FO : INFO, AUTHORIZED, DENIED, TELEMETRY, INCIDENT, PAUSED, RESUMED, CTRL_ERR, END
 T_STATUS = "wm.status"       # Central -> todos : estado de todas las WS cada segundo (latido)
 ALL_TOPICS = [T_REQ, T_CMD, T_EVT, T_FO, T_STATUS]
 

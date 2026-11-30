@@ -69,6 +69,16 @@ class FO:
                      f"{m['elapsed']}/{m['duration']} s", "green")
         elif t == "INCIDENT":
             self.say(f"{prefix} {m['msg']}", "red")
+        elif t == "PAUSED":                    # aviso: riego parado (electroválvula cerrada)
+            self.say(f"{prefix} *** AVISO: {m['msg']} ***", "yellow")
+            if w:
+                w["paused"] = True
+        elif t == "RESUMED":                   # aviso: riego de nuevo en marcha
+            self.say(f"{prefix} *** AVISO: {m['msg']} ***", "green")
+            if w:
+                w["paused"] = False
+        elif t == "CTRL_ERR":                  # Central no pudo parar/reanudar/finalizar el riego
+            self.say(f"{prefix} {m['msg']}", "red")
         elif t in ("DENIED", "END"):
             self.say(f"{prefix} {m['msg']}", "red" if t == "DENIED" else "cyan")
             if w:
@@ -82,7 +92,8 @@ class FO:
             self.say(f"No se puede pedir riego en {ws}: Imposible conectar con WM_Central", "red")
             return "ERROR"
         req = new_id("F")
-        w = {"event": threading.Event(), "result": None, "authorized": False}
+        w = {"event": threading.Event(), "result": None, "authorized": False, "paused": False,
+             "ws": ws, "duration": int(duration)}
         with self.lock:
             self.waiters[req] = w
         ok = self.bus.send_sync(T_REQ, {"t": "REQ", "req_id": req, "op": self.op, "ws": ws,
@@ -96,14 +107,65 @@ class FO:
         while not w["event"].wait(1):
             if w["authorized"]:
                 limit = int(duration) + 120      # ya está regando: esperamos al resumen final
+            if w["paused"]:
+                t0 = time.time()                 # mientras está parado no corre el tiempo de espera
             if not self.central_up() and not warned:
                 self.say("Imposible conectar con WM_Central. La WS terminará el riego; "
                          "el resumen llegará cuando Central vuelva.", "red")
                 warned = True
             if time.time() - t0 > limit:
                 self.say(f"Sin respuesta de WM_Central para {req}. Se pasa a la siguiente.", "red")
+                self.forget(req)
                 return "ERROR"
+        self.forget(req)
         return w["result"]
+
+    def forget(self, req):
+        with self.lock:
+            self.waiters.pop(req, None)
+
+    def request_async(self, ws, duration):
+        """Lanza la petición en segundo plano: el menú queda libre para pedir más riegos
+        (en otras WS) mientras este está en marcha."""
+        threading.Thread(target=self.request, args=(ws, duration), daemon=True).start()
+
+    # -- control de riegos en curso (parar / reanudar / finalizar)
+    def active(self):
+        """Mis riegos autorizados que aún no han terminado."""
+        with self.lock:
+            return [(r, w) for r, w in self.waiters.items() if w["authorized"] and not w["event"].is_set()]
+
+    def pick_active(self, want_paused=None):
+        rows = [(r, w) for r, w in self.active() if want_paused is None or w["paused"] == want_paused]
+        if not rows:
+            self.say("No tienes ningún riego " + ("parado" if want_paused else "en marcha" if want_paused is False
+                                                   else "en curso"), "yellow")
+            return None
+        for i, (r, w) in enumerate(rows, 1):
+            print(f"  [{i}] {w['ws']:<10}{r:<14}{w['duration']} s  {'(PARADO)' if w['paused'] else '(regando)'}")
+        sel = input("  Riego [1]: ").strip() or "1"
+        if not sel.isdigit() or not 1 <= int(sel) <= len(rows):
+            self.say("Selección no válida", "red")
+            return None
+        return rows[int(sel) - 1]
+
+    def control(self, action, want_paused=None):
+        """Envía a Central PAUSE / RESUME / STOP para uno de mis riegos. El aviso llega
+        después por wm.fo.notify, cuando la WS lo ha confirmado."""
+        if not self.central_up():
+            self.say("Imposible conectar con WM_Central", "red")
+            return
+        sel = self.pick_active(want_paused)
+        if not sel:
+            return
+        req, w = sel
+        ok = self.bus.send_sync(T_REQ, {"t": action, "req_id": req, "op": self.op, "ws": w["ws"], "src": "FO"},
+                                key=w["ws"])
+        txt = {"PAUSE": "parar", "RESUME": "reanudar", "STOP": "finalizar"}[action]
+        if ok:
+            self.say(f"Orden de {txt} el riego {req} en {w['ws']} enviada a WM_Central...", "yellow")
+        else:
+            self.say("Imposible enviar la orden (Kafka no responde)", "red")
 
     def run_file(self, path):
         try:
@@ -142,7 +204,8 @@ class FO:
             while True:                       # sin terminal: solo modo fichero
                 time.sleep(3600)
         while True:
-            print(color("\n  [1] Solicitar riego  [2] Ver WS  [3] Procesar fichero  [0] Salir", "cyan"))
+            print(color("\n  [1] Solicitar riego  [2] Ver WS  [3] Procesar fichero  [4] Parar riego  "
+                        "[5] Reanudar riego  [6] Finalizar riego  [0] Salir", "cyan"))
             try:
                 op = input("  Opción: ").strip()
             except EOFError:
@@ -151,12 +214,19 @@ class FO:
                 ws = input("  ID de la WS: ").strip()
                 d = input("  Duración en segundos [10]: ").strip()
                 if ws:
-                    self.request(ws, d if d.isdigit() else "10")
+                    self.request_async(ws, d if d.isdigit() else "10")
             elif op == "2":
                 self.show_ws()
             elif op == "3":
                 p = input(f"  Fichero [{self.args.file or 'solicitudes.txt'}]: ").strip()
-                self.run_file(p or self.args.file or "solicitudes.txt")
+                threading.Thread(target=self.run_file, args=(p or self.args.file or "solicitudes.txt",),
+                                 daemon=True).start()
+            elif op == "4":
+                self.control("PAUSE", want_paused=False)
+            elif op == "5":
+                self.control("RESUME", want_paused=True)
+            elif op == "6":
+                self.control("STOP")
             elif op == "0":
                 return
 
@@ -175,8 +245,8 @@ def main():
     threading.Thread(target=fo.status_loop, daemon=True).start()
     threading.Thread(target=fo.notify_loop, daemon=True).start()
     try:
-        if args.file:
-            fo.run_file(args.file)
+        if args.file:                         # el fichero se procesa en segundo plano: el menú sigue libre
+            threading.Thread(target=fo.run_file, args=(args.file,), daemon=True).start()
         fo.menu_loop()
     except KeyboardInterrupt:
         pass
