@@ -157,6 +157,10 @@ class Central:
         t = m.get("t")
         if t == "REQ":
             self.on_request(m)
+        elif t in ("PAUSE", "RESUME", "STOP"):
+            self.on_control(m)
+        elif t in ("PAUSED", "RESUMED"):
+            self.on_paused(m)
         elif t in ("START_ACK", "START_NACK"):
             self.on_start_reply(m)
         elif t == "TELEMETRY":
@@ -260,6 +264,59 @@ class Central:
         say(f"RIEGO FINALIZADO {req_id} en {ws_id} ({reason}): {vol:.2f} L en {dur} s. Operario {op}", "cyan")
         self.notify_fo(op, req_id, "END", f"Resumen final: {vol:.2f} L en {dur} s (motivo: {reason})",
                        ws=ws_id, volume=vol, duration=dur, reason=reason)
+
+    # ------------------------------------------------------------------ parar / reanudar / finalizar desde el FO
+    def on_control(self, m):
+        """El operario pide parar (PAUSE), reanudar (RESUME) o finalizar (STOP) uno de SUS riegos."""
+        t, req_id, op, ws_id = m.get("t"), m.get("req_id"), m.get("op"), m.get("ws")
+        txt = {"PAUSE": "parar", "RESUME": "reanudar", "STOP": "finalizar"}[t]
+        with self.lock:
+            ws = self.ws.get(ws_id)
+            s = ws.session if ws else None
+            if not s or s["req_id"] != req_id:
+                err = "el riego ya no está en curso"
+            elif s["op"] != op:
+                err = "el riego pertenece a otro operario"
+            elif t == "PAUSE" and s.get("paused"):
+                err = "el riego ya está parado"
+            elif t == "RESUME" and not s.get("paused"):
+                err = "el riego no está parado"
+            else:
+                err = None
+        if err:
+            say(f"{op} no puede {txt} el riego {req_id} en {ws_id}: {err}", "red")
+            self.notify_fo(op, req_id, "CTRL_ERR", f"No se puede {txt} el riego: {err}", ws=ws_id)
+            return
+        say(f"{op} pide {txt} el riego {req_id} en {ws_id}: enviando {t} a la WS", "yellow")
+        if t == "STOP":
+            self.cmd(ws_id, "STOP", req_id=req_id, reason="FO")     # el END llegará como siempre
+        elif not self.cmd(ws_id, t, req_id=req_id):
+            self.notify_fo(op, req_id, "CTRL_ERR", f"No se puede {txt} el riego: no se pudo contactar con la WS",
+                           ws=ws_id)
+
+    def on_paused(self, m):
+        """La WS confirma que ha parado (electroválvula cerrada) o reanudado el riego -> aviso al FO."""
+        t, ws_id, req_id = m.get("t"), m.get("ws"), m.get("req_id")
+        with self.lock:
+            ws = self.ws.get(ws_id)
+            if not ws or not ws.session or ws.session["req_id"] != req_id:
+                return
+            s = ws.session
+            s["paused"] = t == "PAUSED"
+            if t == "PAUSED":
+                s["flow"] = 0.0                      # válvula cerrada: no hay caudal
+            op = s["op"]
+        if t == "PAUSED":
+            say(f"Riego {req_id} en {ws_id} PARADO por {op}: {s['volume']:.2f} L en {s['elapsed']}/{s['duration']} s",
+                "yellow")
+            self.notify_fo(op, req_id, "PAUSED",
+                           f"Riego PARADO en {ws_id}. Electroválvula cerrada. Llevaba {s['volume']:.2f} L "
+                           f"({s['elapsed']}/{s['duration']} s).", ws=ws_id)
+        else:
+            say(f"Riego {req_id} en {ws_id} REANUDADO por {op}", "green")
+            self.notify_fo(op, req_id, "RESUMED",
+                           f"Riego REANUDADO en {ws_id}. Electroválvula abierta. Quedan "
+                           f"{max(0, s['duration'] - s['elapsed'])} s.", ws=ws_id)
 
     def cut_session(self, ws, why):
         """Fuga o desconexión durante un riego: avisa al FO; el END llegará cuando la WS se recupere."""
@@ -426,7 +483,8 @@ class Central:
             for ws in sorted(self.ws.values(), key=lambda w: w.id):
                 st = ws.state()
                 s = ws.session or {}
-                out.append({"id": ws.id, "location": ws.location, "state": st, "label": LABEL[st],
+                label = "Paused" if st == WATERING and s.get("paused") else LABEL[st]
+                out.append({"id": ws.id, "location": ws.location, "state": st, "label": label,
                             "flow": s.get("flow", 0.0), "volume": s.get("volume", 0.0),
                             "op": s.get("op", ""), "elapsed": s.get("elapsed", 0),
                             "duration": s.get("duration", 0), "total": round(ws.total, 2),
@@ -457,7 +515,9 @@ class Central:
                  color("=" * 92, "cyan"),
                  f"  {'ID':<12}{'UBICACIÓN':<18}{'ESTADO':<16}{'CAUDAL':>10}{'VOLUMEN':>10}{'TOTAL':>10}  OPERARIO"]
         for r in rows:
-            if r["state"] == WATERING:
+            if r["state"] == WATERING and r["label"] == "Paused":
+                detail = f"{'PARADO':>11}{r['volume']:>8.2f} L"
+            elif r["state"] == WATERING:
                 detail = f"{r['flow']:>7.1f} L/m{r['volume']:>8.2f} L"
             elif r["state"] == LEAK:
                 detail = f"  {r['reason']}"[:20]

@@ -111,7 +111,7 @@ function setStat(st, label, value, unit = "") {
 
 function updateCard(c, w) {
   c.root.className = `card ${w.state}`;
-  c.badge.textContent = BADGE[w.state] || w.label;
+  c.badge.textContent = w.label === "Paused" ? "PAUSED / Parado" : (BADGE[w.state] || w.label);
   c.location.textContent = w.location || "—";
 
   const watering = w.state === "WATERING";
