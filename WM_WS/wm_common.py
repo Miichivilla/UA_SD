@@ -5,6 +5,7 @@ import threading
 import time
 import uuid
 from datetime import datetime
+from cryptography.fernet import Fernet, InvalidToken
 
 # 1. utilidades
 _COLORS = {
