@@ -19,7 +19,7 @@ class FO:
         self.waiters = {}
         self.lock = threading.Lock()
         self.central_was_up = None
-        self.quiet = False          # True mientras se pregunta qué riego parar/reanudar/finalizar
+        self.choosing = False       # True mientras el operario elige un riego en el menú
 
     def say(self, msg, col=None):
         log(self.tag, msg, col)
@@ -64,8 +64,8 @@ class FO:
             if w:
                 w["authorized"] = True
         elif t == "TELEMETRY":
-            if not w or self.quiet:
-                return                         # telemetría antigua, o el operario está eligiendo un riego
+            if not w or self.choosing:
+                return                         # servicio anterior, o el operario está eligiendo en el menú
             self.say(f"{prefix} Regando: {m['flow']:.1f} L/min · {m['volume']:.2f} L · "
                      f"{m['elapsed']}/{m['duration']} s", "green")
         elif t == "INCIDENT":
@@ -142,13 +142,15 @@ class FO:
             self.say("No tienes ningún riego " + ("parado" if want_paused else "en marcha" if want_paused is False
                                                    else "en curso"), "yellow")
             return None
-        for i, (r, w) in enumerate(rows, 1):
-            print(f"  [{i}] {w['ws']:<10}{r:<14}{w['duration']} s  {'(PARADO)' if w['paused'] else '(regando)'}")
-        self.quiet = True                      # la telemetría no tapa la pregunta
+        if len(rows) == 1:                     # un solo riego: se usa directamente, sin preguntar
+            return rows[0]
+        self.choosing = True                   # la telemetría no se imprime mientras se elige (taparía la pregunta)
         try:
+            for i, (r, w) in enumerate(rows, 1):
+                print(f"  [{i}] {w['ws']:<10}{r:<14}{w['duration']} s  {'(PARADO)' if w['paused'] else '(regando)'}")
             sel = input("  Riego [1]: ").strip() or "1"
         finally:
-            self.quiet = False
+            self.choosing = False
         if not sel.isdigit() or not 1 <= int(sel) <= len(rows):
             self.say("Selección no válida", "red")
             return None
