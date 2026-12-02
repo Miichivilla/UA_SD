@@ -3,6 +3,22 @@ import sys
 import threading
 import time
 
+try:
+    import readline                          # permite saber qué lleva escrito el operario en la pregunta
+    import ctypes
+    # rl_end = nº de bytes escritos en la línea actual. Hace falta porque get_line_buffer()
+    # devuelve la respuesta ANTERIOR hasta que se pulsa la primera tecla de la nueva.
+    _RL_END = ctypes.c_int.in_dll(ctypes.CDLL(getattr(readline, "__file__", None)), "rl_end")
+except Exception:                            # sin readline (Windows sin Docker): se repinta solo la pregunta
+    _RL_END = None
+
+
+def typed_text():
+    """Lo que el operario lleva escrito en la pregunta actual ('' si no se puede saber)."""
+    if _RL_END is None:
+        return ""
+    return readline.get_line_buffer().encode("utf-8")[:_RL_END.value].decode("utf-8", "ignore")
+
 from wm_common import (T_FO, T_REQ, T_STATUS, Consumer, TopicPartition, color, connect_kafka, env, log,
                        new_id, poll_json)
 
@@ -34,9 +50,34 @@ class FO:
         self.lock = threading.Lock()
         self.central_was_up = None
         self.choosing = False       # True mientras el operario elige un riego en el menú
+        self.prompt = None          # pregunta del menú que está esperando respuesta (o None)
+        self.out = threading.Lock() # para que los mensajes de los hilos no se mezclen con el menú
 
     def say(self, msg, col=None):
-        log(self.tag, msg, col)
+        """Si el menú está esperando que escribas, el mensaje se imprime ENCIMA de la pregunta
+        y la pregunta se vuelve a pintar debajo con lo que llevabas escrito."""
+        with self.out:
+            p = self.prompt
+            if p is not None:
+                sys.stdout.write("\r\033[K")          # borra la línea de la pregunta
+            log(self.tag, msg, col)
+            if p is not None:
+                sys.stdout.write(p + typed_text())
+                sys.stdout.flush()
+
+    def ask(self, prompt):
+        """input() que deja la respuesta al lado de la pregunta aunque lleguen mensajes."""
+        with self.out:
+            self.prompt = prompt
+        try:
+            return input(prompt)
+        finally:
+            with self.out:
+                self.prompt = None
+
+    def show(self, text):
+        with self.out:
+            print(text, flush=True)
 
     def central_up(self):
         return time.time() - self.last_status < CENTRAL_TIMEOUT
@@ -162,7 +203,7 @@ class FO:
         try:
             for i, (r, w) in enumerate(rows, 1):
                 print(f"  [{i}] {w['ws']:<10}{r:<14}{w['duration']} s  {'(PARADO)' if w['paused'] else '(regando)'}")
-            sel = input("  Riego [1]: ").strip() or "1"
+            sel = self.ask("  Riego [1]: ").strip() or "1"
         finally:
             self.choosing = False
         if not sel.isdigit() or not 1 <= int(sel) <= len(rows):
@@ -225,21 +266,21 @@ class FO:
             while True:                       # sin terminal: solo modo fichero
                 time.sleep(3600)
         while True:
-            print(color("\n  [1] Solicitar riego  [2] Ver WS  [3] Procesar fichero  [4] Parar riego  "
-                        "[5] Reanudar riego  [6] Finalizar riego  [0] Salir", "cyan"))
+            self.show(color("\n  [1] Solicitar riego  [2] Ver WS  [3] Procesar fichero  [4] Parar riego  "
+                            "[5] Reanudar riego  [6] Finalizar riego  [0] Salir", "cyan"))
             try:
-                op = input("  Opción: ").strip()
+                op = self.ask("  Opción: ").strip()
             except EOFError:
                 return
             if op == "1":
-                ws = input("  ID de la WS: ").strip()
-                d = input("  Duración en segundos [10]: ").strip()
+                ws = self.ask("  ID de la WS: ").strip()
+                d = self.ask("  Duración en segundos [10]: ").strip()
                 if ws:
                     self.request_async(ws, d if d.isdigit() else "10")
             elif op == "2":
                 self.show_ws()
             elif op == "3":
-                p = input(f"  Fichero [{self.args.file or 'solicitudes.txt'}]: ").strip()
+                p = self.ask(f"  Fichero [{self.args.file or 'solicitudes.txt'}]: ").strip()
                 threading.Thread(target=self.run_file, args=(p or self.args.file or "solicitudes.txt",),
                                  daemon=True).start()
             elif op == "4":
