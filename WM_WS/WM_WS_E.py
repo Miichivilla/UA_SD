@@ -292,7 +292,7 @@ class Engine:
             for ev in self.outbox.pending():
                 if self.bus.send_sync(T_EVT, ev, key=self.ws_id, timeout=5):
                     self.outbox.done(ev)
-                    self.say(f"Resumen final del riego {ev['req_id']} entregado a Central "
+                    self.say(f"Resumen final del riego {ev.get('op') or ev['req_id']} entregado a Central "
                              f"({ev['volume']:.2f} L)", "cyan")
                 else:
                     break
@@ -464,7 +464,7 @@ def main():
     ap.add_argument("--data-dir", default=env("WM_DATA_DIR", "./data"), help="carpeta del estado persistente")
     args = ap.parse_args()
     print(color("=" * 64, "cyan"))
-    print(color("  WM_WS_E · Engine de la Watering Station · SD 26/27", "bold"))
+    print(color("  WM_WS_E · Engine de la Watering Station", "bold"))
     print(color("=" * 64, "cyan"), flush=True)
     e = Engine(args)
     e.kafka_init()

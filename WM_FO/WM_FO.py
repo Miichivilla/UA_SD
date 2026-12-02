@@ -111,32 +111,32 @@ class FO:
         t, req = m.get("t"), m.get("req_id")
         with self.lock:
             w = self.waiters.get(req)
-        prefix = f"[{m.get('ws', '')} · {req}]" if w else f"[{m.get('ws', '')} · {req} · servicio anterior]"
+        prefix = "" if w else "(servicio anterior) "    # solo se marca lo que llega de riegos de antes
         if t == "INFO":
-            self.say(f"{prefix} {m['msg']}", "cyan")
+            self.say(f"{prefix}{m['msg']}", "cyan")
         elif t == "AUTHORIZED":
-            self.say(f"{prefix} {m['msg']}", "green")
+            self.say(f"{prefix}{m['msg']}", "green")
             if w:
                 w["authorized"] = True
         elif t == "TELEMETRY":
             if not w or self.choosing:
                 return                         # servicio anterior, o el operario está eligiendo en el menú
-            self.say(f"{prefix} Regando: {m['flow']:.1f} L/min · {m['volume']:.2f} L · "
+            self.say(f"{prefix}Regando: {m['flow']:.1f} L/min · {m['volume']:.2f} L · "
                      f"{m['elapsed']}/{m['duration']} s", "green")
         elif t == "INCIDENT":
-            self.say(f"{prefix} {m['msg']}", "red")
+            self.say(f"{prefix}{m['msg']}", "red")
         elif t == "PAUSED":                    # aviso: riego parado (electroválvula cerrada)
-            self.say(f"{prefix} *** AVISO: {m['msg']} ***", "yellow")
+            self.say(f"{prefix}*** AVISO: {m['msg']} ***", "yellow")
             if w:
                 w["paused"] = True
         elif t == "RESUMED":                   # aviso: riego de nuevo en marcha
-            self.say(f"{prefix} *** AVISO: {m['msg']} ***", "green")
+            self.say(f"{prefix}*** AVISO: {m['msg']} ***", "green")
             if w:
                 w["paused"] = False
         elif t == "CTRL_ERR":                  # Central no pudo parar/reanudar/finalizar el riego
-            self.say(f"{prefix} {m['msg']}", "red")
+            self.say(f"{prefix}{m['msg']}", "red")
         elif t in ("DENIED", "END"):
-            self.say(f"{prefix} {m['msg']}", "red" if t == "DENIED" else "cyan")
+            self.say(f"{prefix}{m['msg']}", "red" if t == "DENIED" else "cyan")
             if w:
                 w["result"] = t
                 w["event"].set()
@@ -300,7 +300,7 @@ def main():
     ap.add_argument("--file", default=env("FO_FILE"), help="fichero de peticiones a procesar al arrancar")
     args = ap.parse_args()
     print(color("=" * 64, "cyan"))
-    print(color(f"  WM_FO · Operario {args.id} · SD 26/27", "bold"))
+    print(color(f"  WM_FO · Operario {args.id}", "bold"))
     print(color("=" * 64, "cyan"), flush=True)
     fo = FO(args)
     fo.bus = connect_kafka(args.kafka, f"wm-fo-{args.id}", fo.say)
