@@ -1,0 +1,266 @@
+{
+  "info": {
+    "name": "WM_Registry (HTTPS)",
+    "description": "API REST de WM_Registry. Con certificado autofirmado: Settings > General > SSL certificate verification = OFF.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "registry_url",
+      "value": "https://localhost:8443"
+    },
+    {
+      "key": "registry_api_key",
+      "value": "CAMBIAR"
+    },
+    {
+      "key": "ws_id",
+      "value": "WS99"
+    },
+    {
+      "key": "ws_token",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "Alta (POST /api/ws)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-API-Key",
+            "value": "{{registry_api_key}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{registry_url}}/api/ws",
+          "host": [
+            "{{registry_url}}"
+          ],
+          "path": [
+            "api",
+            "ws"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"id\": \"{{ws_id}}\",\n  \"location\": \"Alicante\"\n}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const d = pm.response.json();",
+              "if (d.token) { pm.collectionVariables.set('ws_token', d.token); }",
+              "pm.test('credenciales recibidas', () => pm.expect(d.token).to.be.a('string'));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Alta / actualización (PUT /api/ws/{id})",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "X-API-Key",
+            "value": "{{registry_api_key}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{registry_url}}/api/ws/{{ws_id}}",
+          "host": [
+            "{{registry_url}}"
+          ],
+          "path": [
+            "api",
+            "ws",
+            "{{ws_id}}"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"location\": \"Madrid\"\n}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const d = pm.response.json();",
+              "if (d.token) { pm.collectionVariables.set('ws_token', d.token); }",
+              "pm.test('credenciales recibidas', () => pm.expect(d.token).to.be.a('string'));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Listado de WS",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-API-Key",
+            "value": "{{registry_api_key}}"
+          }
+        ],
+        "url": {
+          "raw": "{{registry_url}}/api/ws",
+          "host": [
+            "{{registry_url}}"
+          ],
+          "path": [
+            "api",
+            "ws"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Consultar una WS",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-API-Key",
+            "value": "{{registry_api_key}}"
+          }
+        ],
+        "url": {
+          "raw": "{{registry_url}}/api/ws/{{ws_id}}",
+          "host": [
+            "{{registry_url}}"
+          ],
+          "path": [
+            "api",
+            "ws",
+            "{{ws_id}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Renovar token",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-API-Key",
+            "value": "{{registry_api_key}}"
+          }
+        ],
+        "url": {
+          "raw": "{{registry_url}}/api/ws/{{ws_id}}/token",
+          "host": [
+            "{{registry_url}}"
+          ],
+          "path": [
+            "api",
+            "ws",
+            "{{ws_id}}",
+            "token"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const d = pm.response.json();",
+              "if (d.token) { pm.collectionVariables.set('ws_token', d.token); }",
+              "pm.test('credenciales recibidas', () => pm.expect(d.token).to.be.a('string'));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Validar credenciales (lo usa WM_Central)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-API-Key",
+            "value": "{{registry_api_key}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{registry_url}}/api/auth",
+          "host": [
+            "{{registry_url}}"
+          ],
+          "path": [
+            "api",
+            "auth"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"id\": \"{{ws_id}}\",\n  \"token\": \"{{ws_token}}\"\n}"
+        }
+      }
+    },
+    {
+      "name": "Baja",
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "X-API-Key",
+            "value": "{{registry_api_key}}"
+          }
+        ],
+        "url": {
+          "raw": "{{registry_url}}/api/ws/{{ws_id}}",
+          "host": [
+            "{{registry_url}}"
+          ],
+          "path": [
+            "api",
+            "ws",
+            "{{ws_id}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Sin API key (debe dar 401)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{registry_url}}/api/ws",
+          "host": [
+            "{{registry_url}}"
+          ],
+          "path": [
+            "api",
+            "ws"
+          ]
+        }
+      }
+    }
+  ]
+}

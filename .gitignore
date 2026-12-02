@@ -1,3 +1,16 @@
+# Secretos y datos generados en ejecución (NO van al repositorio)
+**/certs/
+*.pem
+*.db
+**/data/
+**/edata/
+audit.log
+WM_W/wm_w_config.json
+.env
+__pycache__/
+node_modules/
+
+# Pruebas locales
 cliente_concurrente.py
 server.py
 test_kafka.py

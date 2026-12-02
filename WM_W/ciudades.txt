@@ -1,0 +1,4 @@
+# WS=Ciudad (se relee automáticamente al guardarlo; también se cambia desde el menú de WM_W)
+# Las WS que no aparezcan aquí usan la localización con la que se dieron de alta en WM_Registry.
+# Ejemplos: WS01=Alicante   WS02=Oslo,NO   WS03=SIM:-3   WS04=SIM:12:lluvia  (SIM = simulación manual)
+WS01=Alicante

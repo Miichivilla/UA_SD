@@ -19,8 +19,8 @@ def typed_text():
         return ""
     return readline.get_line_buffer().encode("utf-8")[:_RL_END.value].decode("utf-8", "ignore")
 
-from wm_common import (T_FO, T_REQ, T_STATUS, Consumer, TopicPartition, color, connect_kafka, env, log,
-                       new_id, poll_json)
+from wm_common import (T_FO, T_REQ, T_STATUS, Consumer, TopicPartition, color, connect_kafka, env, local_ip,
+                       log, new_id, poll_json)
 
 CENTRAL_TIMEOUT = 3.5      # s sin latido de Central -> "Imposible conectar con WM_Central"
 AUTH_TIMEOUT = 15          # s máximo esperando la autorización/denegación
@@ -52,6 +52,7 @@ class FO:
         self.choosing = False       # True mientras el operario elige un riego en el menú
         self.prompt = None          # pregunta del menú que está esperando respuesta (o None)
         self.out = threading.Lock() # para que los mensajes de los hilos no se mezclen con el menú
+        self.ip = args.ip or local_ip()   # Release 2: la Central la anota en el registro de auditoría
 
     def say(self, msg, col=None):
         """Si el menú está esperando que escribas, el mensaje se imprime ENCIMA de la pregunta
@@ -153,7 +154,7 @@ class FO:
         with self.lock:
             self.waiters[req] = w
         ok = self.bus.send_sync(T_REQ, {"t": "REQ", "req_id": req, "op": self.op, "ws": ws,
-                                        "src": "FO", "duration": int(duration)}, key=ws)
+                                        "src": "FO", "duration": int(duration), "ip": self.ip}, key=ws)
         if not ok:
             self.say("Imposible enviar la petición (Kafka no responde)", "red")
             return "ERROR"
@@ -221,7 +222,8 @@ class FO:
         if not sel:
             return
         req, w = sel
-        ok = self.bus.send_sync(T_REQ, {"t": action, "req_id": req, "op": self.op, "ws": w["ws"], "src": "FO"},
+        ok = self.bus.send_sync(T_REQ, {"t": action, "req_id": req, "op": self.op, "ws": w["ws"], "src": "FO",
+                                        "ip": self.ip},
                                 key=w["ws"])
         txt = {"PAUSE": "parar", "RESUME": "reanudar", "STOP": "finalizar"}[action]
         if ok:
@@ -298,6 +300,7 @@ def main():
                     help="host:puerto del broker Kafka (o variable KAFKA_BOOTSTRAP)")
     ap.add_argument("--id", default=env("FO_ID"), required=env("FO_ID") is None, help="ID del operario")
     ap.add_argument("--file", default=env("FO_FILE"), help="fichero de peticiones a procesar al arrancar")
+    ap.add_argument("--ip", default=env("FO_IP"), help="IP del operario para la auditoría (por defecto, la local)")
     args = ap.parse_args()
     print(color("=" * 64, "cyan"))
     print(color(f"  WM_FO · Operario {args.id}", "bold"))
