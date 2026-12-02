@@ -3,10 +3,24 @@ import sys
 import threading
 import time
 
-from wm_common import (T_FO, T_REQ, T_STATUS, color, connect_kafka, env, log, new_id, poll_json)
+from wm_common import (T_FO, T_REQ, T_STATUS, Consumer, TopicPartition, color, connect_kafka, env, log,
+                       new_id, poll_json)
 
 CENTRAL_TIMEOUT = 3.5      # s sin latido de Central -> "Imposible conectar con WM_Central"
 AUTH_TIMEOUT = 15          # s máximo esperando la autorización/denegación
+
+
+def owned_consumer(bus, topics, group):
+    """Consumidor ASIGNADO directamente a las particiones de 'topics' (assign en vez de subscribe).
+    Con subscribe(), si el proceso anterior se cerró de golpe (Ctrl+C, docker stop), Kafka espera
+    ~45 s (session.timeout.ms) a darlo por muerto antes de repartir la partición: durante ese
+    tiempo NO llega ningún mensaje. Con assign() se recibe al instante; el group.id solo sirve
+    para guardar por dónde va (si el proceso estuvo parado, al volver recibe lo que se perdió)."""
+    c = Consumer({"bootstrap.servers": bus.bootstrap, "group.id": group,
+                  "enable.auto.commit": True, "auto.offset.reset": "earliest"})
+    md = c.list_topics(timeout=10)
+    c.assign([TopicPartition(t, p) for t in topics for p in md.topics[t].partitions])
+    return c
 
 class FO:
     def __init__(self, args):
@@ -45,7 +59,7 @@ class FO:
 
     def notify_loop(self):
         # Grupo propio del operario: si la app se cierra, al volver recibe lo que se perdió
-        c = self.bus.group_consumer([T_FO], f"wm-fo-{self.op}")
+        c = owned_consumer(self.bus, [T_FO], f"wm-fo-{self.op}")
         while True:
             m, _ = poll_json(c, 1.0)
             if not m or m.get("op") != self.op:

@@ -9,11 +9,25 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from wm_common import (T_CMD, T_EVT, T_FO, T_REQ, T_STATUS, ConnectionClosed, FramedConn, ProtocolError,
-                       color, connect_kafka, env, log, new_id, poll_json, split_msg)
+                       Consumer, TopicPartition, color, connect_kafka, env, log, new_id, poll_json,
+                       split_msg)
 
 HEARTBEAT_TIMEOUT = 3.5     # s sin latido del monitor -> DESCONECTADA
 START_TIMEOUT = 6           # s esperando START_ACK del engine
 MAX_REQ_AGE = 20            # s: peticiones más antiguas (p.ej. enviadas con la Central caída) se rechazan
+
+
+def owned_consumer(bus, topics, group):
+    """Consumidor ASIGNADO directamente a las particiones de 'topics' (assign en vez de subscribe).
+    Con subscribe(), si el proceso anterior se cerró de golpe (Ctrl+C, docker stop), Kafka espera
+    ~45 s (session.timeout.ms) a darlo por muerto antes de repartir la partición: durante ese
+    tiempo NO llega ningún mensaje. Con assign() se recibe al instante; el group.id solo sirve
+    para guardar por dónde va (si el proceso estuvo parado, al volver recibe lo que se perdió)."""
+    c = Consumer({"bootstrap.servers": bus.bootstrap, "group.id": group,
+                  "enable.auto.commit": True, "auto.offset.reset": "earliest"})
+    md = c.list_topics(timeout=10)
+    c.assign([TopicPartition(t, p) for t in topics for p in md.topics[t].partitions])
+    return c
 
 AVAILABLE, WATERING, LEAK, OUT, DISCONNECTED = "AVAILABLE", "WATERING", "LEAK", "OUT_OF_SERVICE", "DISCONNECTED"
 LABEL = {AVAILABLE: "Available", WATERING: "Watering", LEAK: "Leak", OUT: "Out of Service",
@@ -130,7 +144,7 @@ class Central:
 
     def consume(self, topics, group):
         # Consumidor con grupo: si la Central cae, al volver procesa lo que llegó mientras tanto.
-        c = self.bus.group_consumer(topics, group)
+        c = owned_consumer(self.bus, topics, group)
         while True:
             try:
                 m, _ = poll_json(c, 1.0)
