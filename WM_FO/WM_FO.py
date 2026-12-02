@@ -19,6 +19,7 @@ class FO:
         self.waiters = {}
         self.lock = threading.Lock()
         self.central_was_up = None
+        self.quiet = False          # True mientras se pregunta qué riego parar/reanudar/finalizar
 
     def say(self, msg, col=None):
         log(self.tag, msg, col)
@@ -63,8 +64,8 @@ class FO:
             if w:
                 w["authorized"] = True
         elif t == "TELEMETRY":
-            if not w:
-                return                         # telemetría antigua de un servicio anterior: no se repite
+            if not w or self.quiet:
+                return                         # telemetría antigua, o el operario está eligiendo un riego
             self.say(f"{prefix} Regando: {m['flow']:.1f} L/min · {m['volume']:.2f} L · "
                      f"{m['elapsed']}/{m['duration']} s", "green")
         elif t == "INCIDENT":
@@ -143,7 +144,11 @@ class FO:
             return None
         for i, (r, w) in enumerate(rows, 1):
             print(f"  [{i}] {w['ws']:<10}{r:<14}{w['duration']} s  {'(PARADO)' if w['paused'] else '(regando)'}")
-        sel = input("  Riego [1]: ").strip() or "1"
+        self.quiet = True                      # la telemetría no tapa la pregunta
+        try:
+            sel = input("  Riego [1]: ").strip() or "1"
+        finally:
+            self.quiet = False
         if not sel.isdigit() or not 1 <= int(sel) <= len(rows):
             self.say("Selección no válida", "red")
             return None
