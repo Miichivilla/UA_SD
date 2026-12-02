@@ -8,7 +8,7 @@ const BADGE = {
 const REASON = {
   TIEMPO: "TIEMPO / Tiempo cumplido", MANUAL_WS: "MANUAL_WS / Finalizado en la WS", FUGA: "FUGA / Fuga / avería",
   BLOQUEO: "BLOQUEO / Bloqueada por Central", MONITOR: "MONITOR / Monitor caído", CENTRAL: "CENTRAL / Parada por Central",
-  INTERRUMPIDO: "INTERRUMPIDO / Engine interrumpido",
+  INTERRUMPIDO: "INTERRUMPIDO / Engine interrumpido", FO: "FO / Finalizado por el operario",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -111,11 +111,7 @@ function setStat(st, label, value, unit = "") {
 
 function updateCard(c, w) {
   c.root.className = `card ${w.state}`;
-<<<<<<< HEAD
-  c.badge.textContent = BADGE[w.state] || w.label;
-=======
   c.badge.textContent = w.label === "Paused" ? "PAUSED / Parado" : (BADGE[w.state] || w.label);
->>>>>>> origin/develop
   c.location.textContent = w.location || "—";
 
   const watering = w.state === "WATERING";
@@ -165,11 +161,7 @@ function renderCards(list) {
 function renderEvents(list) {
   const ul = $("events");
   const prev = ul.scrollTop;
-<<<<<<< HEAD
-  const atTop = prev < 10;                         
-=======
   const atTop = prev < 10;
->>>>>>> origin/develop
   ul.innerHTML = "";
   for (const ev of list.slice().reverse()) {          // el más reciente arriba
     const li = el("li", ev.col || "");
@@ -211,15 +203,6 @@ function setConn(ok, text) {
 }
 
 //bucle de refresco
-<<<<<<< HEAD
-async function getJSON(url) {
-  const r = await fetch(url, { cache: "no-store" });
-  if (!r.ok) throw new Error(r.status);
-  return r.json();
-}
-
-let tick = 0;
-=======
 const REFRESH_MS = 1000;
 const FETCH_TIMEOUT_MS = 4000;
 const MAX_FAILS = 3;          // fallos SEGUIDOS antes de mostrar "Sin conexión" (~3 s)
@@ -238,7 +221,6 @@ async function getJSON(url) {
 
 let tick = 0;
 let fails = 0;
->>>>>>> origin/develop
 async function refresh() {
   try {
     const state = await getJSON("/api/state");
@@ -246,15 +228,6 @@ async function refresh() {
     setConn(state.kafka, state.kafka ? "Kafka OK" : "Kafka caído");
     renderEvents(await getJSON("/api/events"));
     if (tick++ % 2 === 0) renderWaterings(await getJSON("/api/waterings"));
-<<<<<<< HEAD
-  } catch {
-    setConn(false, "Sin conexión con WM_Central");
-  }
-}
-
-refresh();
-setInterval(refresh, 1000);
-=======
     fails = 0;
   } catch {
     // Un fallo suelto (p. ej. un 502 momentáneo del proxy de Railway) no significa
@@ -266,4 +239,3 @@ setInterval(refresh, 1000);
 }
 
 refresh();
->>>>>>> origin/develop
