@@ -21,6 +21,7 @@ MAX_REQ_AGE = 20            # s: peticiones más antiguas (p.ej. enviadas con la
 MAX_CTL_AGE = 30            # s: órdenes de API_Central más antiguas se ignoran
 WMW_TIMEOUT = 15            # s sin informes de WM_W -> "WM_W no disponible"
 REGISTRY_POLL = 5           # s entre consultas del listado de WM_Registry
+GHOST_CONFIRM = 4           # s que la WS debe contradecir a la Central antes de cerrar un riego fantasma
 
 
 def owned_consumer(bus, topics, group):
@@ -56,7 +57,7 @@ def say(msg, col=None):
     add_event(msg, col)
 
 
-# ============================================================================ base de datos
+# ===========base de datos
 class DB:
     def __init__(self, path):
         self.conn = sqlite3.connect(path, check_same_thread=False)
@@ -94,7 +95,7 @@ class DB:
             return cur.fetchall()
 
 
-# ============================================================================ auditoría
+# ============================== auditoría
 class Audit:
     """Registro estructurado de eventos: fecha y hora, quién, desde dónde (IP), qué acción y parámetros.
     Se guarda en un fichero JSON Lines (una línea JSON por evento) y en la tabla 'audit' de SQLite."""
@@ -126,7 +127,7 @@ class Audit:
                           "params": json.loads(params or "{}")})
 
 
-# ============================================================================ estado de una WS
+# ============================= estado de una WS
 class WS:
     def __init__(self, ws_id, location, blocked=False):
         self.id = ws_id
@@ -150,6 +151,7 @@ class WS:
         self.crypto_error = ""        # mensajes de la WS que no se pueden descifrar
         self.ip = None                # IP del monitor
         self.last_hb = 0.0            # último latido cifrado del engine (Kafka)
+        self.ghost_since = None       # desde cuándo la WS dice no tener el riego que la Central cree en curso
 
     def state(self):
         if not self.connected:
@@ -187,7 +189,7 @@ class WS:
         return ""
 
 
-# ============================================================================ Central
+# =================================== Central
 class Central:
     def __init__(self, args):
         self.args = args
@@ -346,12 +348,54 @@ class Central:
 
     def on_hb(self, m):
         ws_id = m.get("ws")
+        ghost = False
         with self.lock:
             ws = self.ws.get(ws_id)
             if not ws:
                 return
             ws.last_hb = time.time()
+            if "req" in m:                       # engines que informan de su riego en el latido
+                ghost = self.check_ghost(ws, m.get("req"), bool(m.get("paused")))
+        if ghost:
+            self.close_ghost(ws_id)
         self.cmd(ws_id, "HB_ACK", sync=False, quiet=True)       # el engine comprueba que entiende a la Central
+
+    def check_ghost(self, ws, req, paused):
+        """Compara el riego que la Central cree en curso con el que la WS dice tener en su latido.
+        Devuelve True si la WS lleva GHOST_CONFIRM s sin tener ese riego (riego fantasma)."""
+        s = ws.session
+        if not s:
+            ws.ghost_since = None
+            return False
+        if req == s["req_id"]:
+            ws.ghost_since = None
+            if paused != bool(s.get("paused")):  # p. ej. la Central se reinició con el riego parado
+                s["paused"] = paused
+                if paused:
+                    s["flow"] = 0.0
+            return False
+        now = time.time()
+        if ws.ghost_since is None:
+            ws.ghost_since = now
+            return False
+        return now - ws.ghost_since >= GHOST_CONFIRM
+
+    def close_ghost(self, ws_id):
+        """Riego que solo existe en la Central (p. ej. quedó en la BD de una ejecución anterior):
+        se cierra para que la WS vuelva a estar disponible. Si aún llegase su END, se contabiliza igual."""
+        with self.lock:
+            ws = self.ws.get(ws_id)
+            s = ws.session if ws else None
+            if not s:
+                return
+            ws.session, ws.ghost_since = None, None
+            self.interrupted[s["req_id"]] = dict(s, ws=ws_id)
+            self.db.q("DELETE FROM sessions WHERE req_id=?", (s["req_id"],))
+        why = "la WS no tiene ese riego en curso (riego fantasma)"
+        say(f"Riego {s['req_id']} en {ws_id} CERRADO por WM_Central: {why}. La WS queda libre", "orange")
+        self.audit("RIEGO_FANTASMA_CERRADO", who=ws_id, ip=ws.ip, desc=why, req_id=s["req_id"], operario=s["op"])
+        self.notify_fo(s["op"], s["req_id"], "INCIDENT",
+                       f"El riego en {ws_id} ya no estaba en curso en la WS: WM_Central lo da por cerrado", ws=ws_id)
 
     # ------------------------------------------------------------------ peticiones de riego
     def on_request(self, m):
@@ -584,7 +628,7 @@ class Central:
             "orange")
         self.audit("CLAVES_REVOCADAS", who=who, ip=ip, desc=why, ws=ws_id, huella_clave_borrada=fp)
 
-    # ------------------------------------------------------------------ API_Central -> Central (Kafka)
+    # ---------------------------- API_Central -> Central (Kafka)
     def on_ctl(self, m):
         if time.time() - float(m.get("ts", time.time())) > MAX_CTL_AGE:
             return
@@ -656,7 +700,7 @@ class Central:
                 self.audit("ERROR_OPENWEATHER", who="WM_W", ip=m.get("ip"), desc=msg)
         self.weather_svc = {"ok": ok, "msg": msg, "ts": time.time()}
 
-    # ------------------------------------------------------------------ WM_Registry (REST sobre HTTPS)
+    # ----------------------------------- WM_Registry (REST sobre HTTPS)
     def registry(self, method, path, body=None):
         return http_json(method, self.args.registry.rstrip("/") + path, body,
                          headers={"X-API-Key": self.args.registry_key or ""}, timeout=4, ssl_ctx=self.reg_ctx)
@@ -728,12 +772,18 @@ class Central:
                         self.audit("WS_BAJA", who=ws.id, ip=ws.ip, desc="la WS ya no está en WM_Registry")
                         if ws.key:
                             self.revoke(ws.id, "WM_Registry", None, "baja en WM_Registry")
-                    if not ws.connected and not ws.session:
+                    if not ws.connected:
+                        if ws.session:               # riego pendiente de una WS que ya no existe: se descarta
+                            req = ws.session["req_id"]
+                            self.db.q("DELETE FROM sessions WHERE req_id=?", (req,))
+                            say(f"Riego pendiente {req} de {ws.id} descartado: la WS ya no está registrada", "gray")
+                            self.audit("RIEGO_FANTASMA_CERRADO", who=ws.id, ip=ws.ip,
+                                       desc="WS dada de baja con un riego pendiente", req_id=req)
                         del self.ws[ws.id]
                         self.db.q("DELETE FROM ws WHERE id=?", (ws.id,))
             time.sleep(REGISTRY_POLL)
 
-    # ------------------------------------------------------------------ sockets SEGUROS (TLS) con los monitores
+    # -------------------------------------- sockets SEGUROS (TLS) con los monitores
     def socket_server(self):
         ctx = server_ssl_context(self.args.cert, self.args.key, "WM_Central")
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -1023,7 +1073,7 @@ def main():
     args = ap.parse_args()
 
     print(color("=" * 64, "cyan"))
-    print(color("  WM_Central · WaterManagement · SD 26/27 · Release 2", "bold"))
+    print(color("  WM_Central · WaterManagement", "bold"))
     print(color("=" * 64, "cyan"), flush=True)
     c = Central(args)
     for t in (c.socket_server, c.kafka_thread, c.watchdog, c.registry_loop):

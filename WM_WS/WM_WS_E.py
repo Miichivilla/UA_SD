@@ -256,7 +256,10 @@ class Engine:
             time.sleep(HB_EVERY)
             if not (self.key and self.monitor_up and self.central_up and self.bus):
                 continue
-            self.send_evt(T_EVT, {"t": "HB"}, sync=False)
+            with self.lock:                       # el latido dice qué riego tiene la WS (para detectar fantasmas)
+                s = self.session
+                hb = {"t": "HB", "req": s["req_id"] if s else None, "paused": bool(s and s.get("paused"))}
+            self.send_evt(T_EVT, hb, sync=False)
             if time.time() - self.last_ok > HB_TIMEOUT and not self.crypto_error:
                 self.set_crypto_error("Mensajes con WM_Central no comprensibles "
                                       "(sin respuesta válida a los latidos cifrados)")
@@ -612,7 +615,7 @@ def main():
     ap.add_argument("--data-dir", default=env("WM_DATA_DIR", "./data"), help="carpeta del estado persistente")
     args = ap.parse_args()
     print(color("=" * 64, "cyan"))
-    print(color("  WM_WS_E · Engine de la Watering Station · Release 2", "bold"))
+    print(color("  WM_WS_E · Engine de la Watering Station", "bold"))
     print(color("=" * 64, "cyan"), flush=True)
     e = Engine(args)
     e.kafka_init()

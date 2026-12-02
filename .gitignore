@@ -14,3 +14,5 @@ node_modules/
 cliente_concurrente.py
 server.py
 test_kafka.py
+vars.ps1
+vars.sh
