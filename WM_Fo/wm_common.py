@@ -6,7 +6,7 @@ import time
 import uuid
 from datetime import datetime
 
-# ============================================================================ 1. utilidades
+# 1. utilidades
 _COLORS = {
     "red": "\033[91m", "green": "\033[92m", "yellow": "\033[93m", "blue": "\033[94m",
     "cyan": "\033[96m", "orange": "\033[38;5;208m", "gray": "\033[90m", "bold": "\033[1m",
@@ -14,12 +14,10 @@ _COLORS = {
 _RESET = "\033[0m"
 _print_lock = threading.Lock()
 
-
 def color(text, col=None):
     if not col or col not in _COLORS:
         return str(text)
     return f"{_COLORS[col]}{text}{_RESET}"
-
 
 def log(tag, msg, col=None):
     """Imprime '[HH:MM:SS] [TAG] mensaje' de forma segura entre hilos."""
@@ -27,17 +25,14 @@ def log(tag, msg, col=None):
     with _print_lock:
         print(f"[{ts}] [{tag}] {color(msg, col)}", flush=True)
 
-
 def env(name, default=None):
     """Lee una variable de entorno (permite parametrizar sin tocar el código)."""
     v = os.environ.get(name)
     return v if v not in (None, "") else default
 
-
 def new_id(prefix="R"):
     """Identificador corto y único para peticiones de riego."""
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
-
 
 def parse_hostport(s, default_port=None):
     """'host:puerto' -> ('host', puerto)."""
@@ -49,11 +44,9 @@ def parse_hostport(s, default_port=None):
         raise ValueError(f"Se esperaba host:puerto y se recibió '{s}'")
     return s, int(default_port)
 
-
 def split_msg(msg):
     """'CODIGO#campo1#campo2' -> ['CODIGO', 'campo1', 'campo2']"""
     return (msg or "").split("#")
-
 
 # ============================================================================ 2. sockets
 # Trama:  <STX> DATA <ETX> <LRC>     LRC = XOR byte a byte de DATA
@@ -63,18 +56,14 @@ FORMAT = "utf-8"
 MAX_DATA = 4096
 MAX_RETRIES = 3
 
-
 class ConnectionClosed(Exception):
     """El otro extremo ha cerrado la conexión."""
-
 
 class ProtocolError(Exception):
     """Trama mal formada, LRC incorrecto repetidamente o respuesta inesperada."""
 
-
 class BusError(Exception):
     """Error de Kafka."""
-
 
 def lrc(data: bytes) -> int:
     x = 0
@@ -82,11 +71,9 @@ def lrc(data: bytes) -> int:
         x ^= b
     return x
 
-
 def build_frame(text: str) -> bytes:
     data = text.encode(FORMAT)
     return STX + data + ETX + bytes([lrc(data)])
-
 
 class FramedConn:
     """Conexión TCP que intercambia mensajes de texto empaquetados en tramas.
@@ -158,18 +145,16 @@ class FramedConn:
         except OSError:
             pass
 
-
 def connect(host, port, timeout=5):
     s = socket.create_connection((host, int(port)), timeout=timeout)
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     return FramedConn(s, (host, port))
 
-
 # ============================================================================ 3. Kafka
-T_REQ = "wm.requests"        # FO / WS (riego manual) -> Central : peticiones de riego
-T_CMD = "wm.ws.commands"     # Central -> Engine : START, STOP, BLOCK, ACTIVATE, DENIED
-T_EVT = "wm.ws.events"       # Engine -> Central : START_ACK/NACK, TELEMETRY, END
-T_FO = "wm.fo.notify"        # Central -> FO : INFO, AUTHORIZED, DENIED, TELEMETRY, INCIDENT, END
+T_REQ = "wm.requests"        # FO / WS (riego manual) -> Central : REQ; FO -> Central : PAUSE, RESUME, STOP
+T_CMD = "wm.ws.commands"     # Central -> Engine : START, STOP, PAUSE, RESUME, BLOCK, ACTIVATE, DENIED
+T_EVT = "wm.ws.events"       # Engine -> Central : START_ACK/NACK, TELEMETRY, PAUSED, RESUMED, END
+T_FO = "wm.fo.notify"        # Central -> FO : INFO, AUTHORIZED, DENIED, TELEMETRY, INCIDENT, PAUSED, RESUMED, CTRL_ERR, END
 T_STATUS = "wm.status"       # Central -> todos : estado de todas las WS cada segundo (latido)
 ALL_TOPICS = [T_REQ, T_CMD, T_EVT, T_FO, T_STATUS]
 
@@ -256,7 +241,6 @@ class KafkaBus:
         c.subscribe(topics)
         return c
 
-
 def poll_json(consumer, timeout=1.0):
     """Devuelve (dict, raw) o (None, None) si no hay mensaje."""
     msg = consumer.poll(timeout)
@@ -267,7 +251,6 @@ def poll_json(consumer, timeout=1.0):
         return json.loads(raw.decode(FORMAT)), raw
     except Exception:
         return None, raw
-
 
 def connect_kafka(bootstrap, client_id, say):
     """Reintenta hasta conectar con Kafka. 'say' es la función de log del módulo."""
