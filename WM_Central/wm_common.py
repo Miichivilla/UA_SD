@@ -7,7 +7,6 @@ import uuid
 from datetime import datetime
 
 # 1. utilidades
->>>>>>> origin/develop
 _COLORS = {
     "red": "\033[91m", "green": "\033[92m", "yellow": "\033[93m", "blue": "\033[94m",
     "cyan": "\033[96m", "orange": "\033[38;5;208m", "gray": "\033[90m", "bold": "\033[1m",
@@ -15,46 +14,26 @@ _COLORS = {
 _RESET = "\033[0m"
 _print_lock = threading.Lock()
 
-<<<<<<< HEAD
-
-=======
->>>>>>> origin/develop
 def color(text, col=None):
     if not col or col not in _COLORS:
         return str(text)
     return f"{_COLORS[col]}{text}{_RESET}"
 
-<<<<<<< HEAD
-
-=======
->>>>>>> origin/develop
 def log(tag, msg, col=None):
     """Imprime '[HH:MM:SS] [TAG] mensaje' de forma segura entre hilos."""
     ts = datetime.now().strftime("%H:%M:%S")
     with _print_lock:
         print(f"[{ts}] [{tag}] {color(msg, col)}", flush=True)
 
-<<<<<<< HEAD
-
-=======
->>>>>>> origin/develop
 def env(name, default=None):
     """Lee una variable de entorno (permite parametrizar sin tocar el código)."""
     v = os.environ.get(name)
     return v if v not in (None, "") else default
 
-<<<<<<< HEAD
-
-=======
->>>>>>> origin/develop
 def new_id(prefix="R"):
     """Identificador corto y único para peticiones de riego."""
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
-<<<<<<< HEAD
-
-=======
->>>>>>> origin/develop
 def parse_hostport(s, default_port=None):
     """'host:puerto' -> ('host', puerto)."""
     s = str(s).strip()
@@ -65,18 +44,10 @@ def parse_hostport(s, default_port=None):
         raise ValueError(f"Se esperaba host:puerto y se recibió '{s}'")
     return s, int(default_port)
 
-<<<<<<< HEAD
-
-=======
->>>>>>> origin/develop
 def split_msg(msg):
     """'CODIGO#campo1#campo2' -> ['CODIGO', 'campo1', 'campo2']"""
     return (msg or "").split("#")
 
-<<<<<<< HEAD
-
-=======
->>>>>>> origin/develop
 # ============================================================================ 2. sockets
 # Trama:  <STX> DATA <ETX> <LRC>     LRC = XOR byte a byte de DATA
 # El receptor responde con <ACK> si el LRC es correcto o <NACK> si no (el emisor reintenta).
@@ -85,21 +56,6 @@ FORMAT = "utf-8"
 MAX_DATA = 4096
 MAX_RETRIES = 3
 
-<<<<<<< HEAD
-
-class ConnectionClosed(Exception):
-    """El otro extremo ha cerrado la conexión."""
-
-
-class ProtocolError(Exception):
-    """Trama mal formada, LRC incorrecto repetidamente o respuesta inesperada."""
-
-
-class BusError(Exception):
-    """Error de Kafka."""
-
-
-=======
 class ConnectionClosed(Exception):
     """El otro extremo ha cerrado la conexión."""
 
@@ -109,25 +65,16 @@ class ProtocolError(Exception):
 class BusError(Exception):
     """Error de Kafka."""
 
->>>>>>> origin/develop
 def lrc(data: bytes) -> int:
     x = 0
     for b in data:
         x ^= b
     return x
 
-<<<<<<< HEAD
-
-=======
->>>>>>> origin/develop
 def build_frame(text: str) -> bytes:
     data = text.encode(FORMAT)
     return STX + data + ETX + bytes([lrc(data)])
 
-<<<<<<< HEAD
-
-=======
->>>>>>> origin/develop
 class FramedConn:
     """Conexión TCP que intercambia mensajes de texto empaquetados en tramas.
     Los protocolos de la práctica son siempre 'pregunta -> respuesta', así que no
@@ -198,29 +145,16 @@ class FramedConn:
         except OSError:
             pass
 
-<<<<<<< HEAD
-
-=======
->>>>>>> origin/develop
 def connect(host, port, timeout=5):
     s = socket.create_connection((host, int(port)), timeout=timeout)
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     return FramedConn(s, (host, port))
-
-<<<<<<< HEAD
 
 # ============================================================================ 3. Kafka
 T_REQ = "wm.requests"        # FO / WS (riego manual) -> Central : peticiones de riego
 T_CMD = "wm.ws.commands"     # Central -> Engine : START, STOP, BLOCK, ACTIVATE, DENIED
 T_EVT = "wm.ws.events"       # Engine -> Central : START_ACK/NACK, TELEMETRY, END
 T_FO = "wm.fo.notify"        # Central -> FO : INFO, AUTHORIZED, DENIED, TELEMETRY, INCIDENT, END
-=======
-# ============================================================================ 3. Kafka
-T_REQ = "wm.requests"        # FO / WS (riego manual) -> Central : REQ; FO -> Central : PAUSE, RESUME, STOP
-T_CMD = "wm.ws.commands"     # Central -> Engine : START, STOP, PAUSE, RESUME, BLOCK, ACTIVATE, DENIED
-T_EVT = "wm.ws.events"       # Engine -> Central : START_ACK/NACK, TELEMETRY, PAUSED, RESUMED, END
-T_FO = "wm.fo.notify"        # Central -> FO : INFO, AUTHORIZED, DENIED, TELEMETRY, INCIDENT, PAUSED, RESUMED, CTRL_ERR, END
->>>>>>> origin/develop
 T_STATUS = "wm.status"       # Central -> todos : estado de todas las WS cada segundo (latido)
 ALL_TOPICS = [T_REQ, T_CMD, T_EVT, T_FO, T_STATUS]
 
@@ -318,10 +252,6 @@ def poll_json(consumer, timeout=1.0):
     except Exception:
         return None, raw
 
-<<<<<<< HEAD
-
-=======
->>>>>>> origin/develop
 def connect_kafka(bootstrap, client_id, say):
     """Reintenta hasta conectar con Kafka. 'say' es la función de log del módulo."""
     warned = False
