@@ -6,9 +6,6 @@ import time
 import uuid
 from datetime import datetime
 
-<<<<<<< HEAD
-# ============================================================================ 1. utilidades
-=======
 # 1. utilidades
 >>>>>>> origin/develop
 _COLORS = {
@@ -310,10 +307,6 @@ class KafkaBus:
         c.subscribe(topics)
         return c
 
-<<<<<<< HEAD
-
-=======
->>>>>>> origin/develop
 def poll_json(consumer, timeout=1.0):
     """Devuelve (dict, raw) o (None, None) si no hay mensaje."""
     msg = consumer.poll(timeout)
