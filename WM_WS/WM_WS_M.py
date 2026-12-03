@@ -381,7 +381,7 @@ def main():
     args = parser.parse_args()
 
     print(color("=" * 64, "cyan"))
-    print(color(f"  WM_WS_M · Monitor de la WS {args.id} · Release 2", "bold"))
+    print(color(f"  WM_WS_M · Monitor de la WS {args.id} ", "bold"))
     print(color("=" * 64, "cyan"), flush=True)
 
     monitor = Monitor(args)
