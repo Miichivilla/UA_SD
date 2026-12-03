@@ -4,20 +4,6 @@ Es un servicio INDEPENDIENTE de WM_Central: se comunica con ella solo a través 
   - lee la foto del estado que WM_Central publica cada segundo en  wm.central.state
   - reenvía las órdenes del Front y las alertas de WM_W por      wm.central.ctl
 Así, si API_Central (o el Front) se cae, el servicio de riego sigue funcionando.
-
-GET    /api/status                    estado de los servicios (Central, Kafka, Registry, WM_W, OpenWeather)
-GET    /api/state                     todo junto (lo usa el Front: una sola petición por refresco)
-GET    /api/ws        /api/ws/{id}    estaciones de riego
-GET    /api/operators                 operarios de campo (FO)
-GET    /api/waterings                 riegos en curso y últimos terminados
-GET    /api/weather   /api/alerts     clima por WS y alertas activas
-GET    /api/events    /api/audit      eventos en tiempo real y registro de auditoría
-POST   /api/ws/{id|ALL}/watering      {"duration": 30}         iniciar riego
-PUT    /api/ws/{id|ALL}               {"blocked": true|false}  bloquear / activar
-DELETE /api/ws/{id}/key                                        restaurar (revocar) las claves de la WS
-PUT    /api/weather/{id}              {"city","temp","desc","alert","reason"}   (WM_W)
-DELETE /api/weather/{id}                                       la WS deja de tener localización (WM_W)
-PUT    /api/weather                   {"ok": bool, "msg": "..."}  estado de la conexión WM_W-OpenWeather
 """
 import argparse
 import json
@@ -28,7 +14,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from wm_common import T_CTL, T_STATE, color, connect_kafka, env, log, poll_json
 
 CENTRAL_TIMEOUT = 4      # s sin foto de estado -> WM_Central caída
-
 
 def say(msg, col=None):
     log("API_CENTRAL", msg, col)
@@ -213,14 +198,13 @@ class Api:
         say(f"API REST escuchando en http://0.0.0.0:{self.args.port}/api", "green")
         ThreadingHTTPServer(("0.0.0.0", self.args.port), Handler).serve_forever()
 
-
 def main():
     ap = argparse.ArgumentParser(description="API_Central - API REST de WaterManagement")
     ap.add_argument("--port", type=int, default=int(env("PORT", 8080)))
     ap.add_argument("--kafka", default=env("KAFKA_BOOTSTRAP", "localhost:9092"))
     args = ap.parse_args()
     print(color("=" * 64, "cyan"))
-    print(color("  API_Central · WaterManagement · SD 26/27", "bold"))
+    print(color("  API_Central · WaterManagement", "bold"))
     print(color("=" * 64, "cyan"), flush=True)
     api = Api(args)
     threading.Thread(target=api.kafka_loop, daemon=True).start()
@@ -228,7 +212,6 @@ def main():
         api.serve()
     except KeyboardInterrupt:
         say("API_Central detenida")
-
 
 if __name__ == "__main__":
     main()

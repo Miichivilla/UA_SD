@@ -56,7 +56,7 @@ def local_ip():
     """IP local de la máquina (la que se usaría para salir a Internet)."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        s.connect(("8.8.8.8", 80))          # UDP: no envía nada, solo elige la interfaz
+        s.connect(("8.8.8.8", 80))        
         return s.getsockname()[0]
     except OSError:
         return "127.0.0.1"
@@ -66,7 +66,7 @@ def local_ip():
 def sha256(text):
     return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
 
-# ============================================================================ 2. sockets
+# ============================= 2. sockets
 # Trama:  <STX> DATA <ETX> <LRC>     LRC = XOR byte a byte de DATA
 # El receptor responde con <ACK> si el LRC es correcto o <NACK> si no (el emisor reintenta).
 STX, ETX, ACK, NACK = b"\x02", b"\x03", b"\x06", b"\x15"
@@ -95,9 +95,8 @@ def build_frame(text: str) -> bytes:
 
 class FramedConn:
     """Conexión TCP que intercambia mensajes de texto empaquetados en tramas.
-    Los protocolos de la práctica son siempre 'pregunta -> respuesta', así que no
-    hay dos mensajes cruzándose a la vez por el mismo socket.
-    Funciona igual sobre un socket normal o sobre un socket TLS (ssl.SSLSocket)."""
+    Los protocolos son  'pregunta -> respuesta', así que no
+    hay dos mensajes cruzándose a la vez por el mismo socket.."""
 
     def __init__(self, sock, peer=None):
         self.sock = sock
@@ -172,11 +171,9 @@ def connect(host, port, timeout=5, ssl_ctx=None):
         s = ssl_ctx.wrap_socket(s, server_hostname=host)
     return FramedConn(s, (host, port))
 
-# ============================================================================ 3. seguridad
+# ======================== 3. seguridad
 # --- 3.1 TLS (sockets seguros y HTTPS) --------------------------------------
-# Igual que en el ejemplo de sockets seguros de la asignatura: el servidor carga un certificado
-# (autofirmado) y el cliente envuelve el socket con wrap_socket(). El certificado NO está en el
-# código: se genera la primera vez que arranca el servidor (o se le indica uno por variable de entorno).
+#  el servidor carga un certificado y el cliente envuelve el socket con wrap_socket(). 
 def ensure_cert(cert_path, key_path, common_name="WaterManagement"):
     """Genera un certificado autofirmado (RSA 2048, 10 años) si todavía no existe."""
     if os.path.exists(cert_path) and os.path.exists(key_path):
@@ -218,8 +215,7 @@ def server_ssl_context(cert_path, key_path, common_name="WaterManagement"):
 
 def client_ssl_context(cafile=None):
     """Contexto TLS de cliente. Si se indica 'cafile' (el certificado del servidor) se verifica;
-    si no, se acepta el certificado autofirmado sin verificar (como en el ejemplo de la asignatura).
-    El canal va cifrado en ambos casos."""
+    si no, se acepta el certificado autofirmado sin verificar. El canal va cifrado en ambos casos."""
     if cafile:
         ctx = ssl.create_default_context(cafile=cafile)
         ctx.check_hostname = False          # certificado autofirmado: el CN puede no coincidir con el host
@@ -298,7 +294,7 @@ def http_json(method, url, body=None, headers=None, timeout=5, ssl_ctx=None):
     except ValueError:
         return code, {"raw": raw.decode(errors="replace")}
 
-# ============================================================================ 4. Kafka
+# ============================ 4. Kafka
 T_REQ = "wm.requests"        # FO / WS (riego manual) -> Central : REQ; FO -> Central : PAUSE, RESUME, STOP
 T_CMD = "wm.ws.commands"     # Central -> Engine : START, STOP, PAUSE, RESUME, BLOCK, ACTIVATE, DENIED,
                              #                     WEATHER_ALERT, WEATHER_OK, HB_ACK (cifrados)
@@ -386,14 +382,6 @@ class KafkaBus:
             for p in md.topics[t].partitions:
                 parts.append(TopicPartition(t, p, OFFSET_END))
         c.assign(parts)
-        return c
-
-    def group_consumer(self, topics, group):
-        """Consumidor con grupo: guarda por dónde va (offset). Si el proceso se cae,
-        al volver continúa donde lo dejó -> no se pierde ningún mensaje."""
-        c = Consumer({"bootstrap.servers": self.bootstrap, "group.id": group,
-                      "enable.auto.commit": True, "auto.offset.reset": "earliest"})
-        c.subscribe(topics)
         return c
 
 def poll_json(consumer, timeout=1.0):

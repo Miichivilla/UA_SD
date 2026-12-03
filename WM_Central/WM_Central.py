@@ -25,11 +25,9 @@ GHOST_CONFIRM = 4           # s que la WS debe contradecir a la Central antes de
 
 
 def owned_consumer(bus, topics, group):
-    """Consumidor ASIGNADO directamente a las particiones de 'topics' (assign en vez de subscribe).
+    """Consumidor ASIGNADO directamente a las particiones de 'topics'.
     Con subscribe(), si el proceso anterior se cerró de golpe (Ctrl+C, docker stop), Kafka espera
-    ~45 s (session.timeout.ms) a darlo por muerto antes de repartir la partición: durante ese
-    tiempo NO llega ningún mensaje. Con assign() se recibe al instante; el group.id solo sirve
-    para guardar por dónde va (si el proceso estuvo parado, al volver recibe lo que se perdió)."""
+    ~45s."""
     c = Consumer({"bootstrap.servers": bus.bootstrap, "group.id": group,
                   "enable.auto.commit": True, "auto.offset.reset": "earliest"})
     md = c.list_topics(timeout=10)
@@ -830,8 +828,6 @@ class Central:
                         fc.send("REVOKED#Claves revocadas por WM_Central")
                     else:
                         fc.send(f"ACK#{int(ws.blocked)}#{int(ws.weather_alert)}")
-                elif code == "REGISTRO":
-                    fc.send("ERROR#En la Release 2 el alta se hace en WM_Registry")
                 elif code == "FIN":
                     return
                 else:

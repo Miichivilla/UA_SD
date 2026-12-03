@@ -1,20 +1,9 @@
 """WM_Registry - Registro de las Watering Stations (API REST sobre HTTPS).
-
-Endpoints (todos devuelven JSON y exigen la cabecera  X-API-Key: <REGISTRY_API_KEY>):
-    GET    /api/ws                 listado de WS registradas (sin tokens)
-    GET    /api/ws/{id}            datos de una WS
-    POST   /api/ws                 alta   {"id": "WS01", "location": "Alicante"}  -> credenciales
-    PUT    /api/ws/{id}            alta o actualización {"location": "..."}      -> credenciales
-    DELETE /api/ws/{id}            baja
-    POST   /api/ws/{id}/token      renueva el token caducado                       -> credenciales
-    POST   /api/auth               {"id": "WS01", "token": "..."} validación (la usa WM_Central)
-
 El canal va cifrado con TLS (HTTPS) con un certificado autofirmado que se genera al arrancar.
 Los tokens son aleatorios, caducan a los TOKEN_TTL segundos y en la BD solo se guarda su hash SHA-256.
 """
 import argparse
 import json
-import os
 import re
 import secrets
 import sqlite3
@@ -27,14 +16,12 @@ from wm_common import color, env, log, server_ssl_context, sha256
 
 ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
 
-
 def say(msg, col=None):
     log("REGISTRY", msg, col)
 
 
 def iso(ts):
     return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S") if ts else None
-
 
 class RegistryDB:
     def __init__(self, path):
@@ -51,7 +38,6 @@ class RegistryDB:
             cur = self.conn.execute(sql, args)
             self.conn.commit()
             return cur.fetchall()
-
 
 class Registry:
     def __init__(self, args):
@@ -234,13 +220,12 @@ def main():
                     help="servir HTTP plano (solo detrás de un proxy HTTPS)")
     args = ap.parse_args()
     print(color("=" * 64, "cyan"))
-    print(color("  WM_Registry · WaterManagement · SD 26/27", "bold"))
+    print(color("  WM_Registry · WaterManagement", "bold"))
     print(color("=" * 64, "cyan"), flush=True)
     try:
         Registry(args).serve()
     except KeyboardInterrupt:
         say("WM_Registry detenido")
-
 
 if __name__ == "__main__":
     main()

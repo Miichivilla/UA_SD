@@ -9,10 +9,3 @@ WM_W/wm_w_config.json
 .env
 __pycache__/
 node_modules/
-
-# Pruebas locales
-cliente_concurrente.py
-server.py
-test_kafka.py
-vars.ps1
-vars.sh

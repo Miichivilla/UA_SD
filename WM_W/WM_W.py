@@ -1,5 +1,4 @@
 """WM_W - Weather Control Office.
-
 Cada 4 segundos consulta en OpenWeather (Current weather data) el clima de la ciudad de cada WS y
 lo notifica a WM_Central a través de API_Central:
   - temperatura < 0 ºC o lluvia  -> alerta  (la Central para la WS)
@@ -303,7 +302,7 @@ def main():
     ap.add_argument("--ip", default=env("WM_W_IP"), help="IP a mostrar en la auditoría")
     args = ap.parse_args()
     print(color("=" * 64, "cyan"))
-    print(color("  WM_W · Weather Control Office · SD 26/27", "bold"))
+    print(color("  WM_W · Weather Control Office", "bold"))
     print(color("=" * 64, "cyan"), flush=True)
     w = WeatherOffice(args)
     say(f"API_Central: {w.cfg['api_central']} · ciudades: {args.cities} ({w.describe(w.cities)}) · "
