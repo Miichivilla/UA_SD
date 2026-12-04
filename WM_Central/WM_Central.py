@@ -975,7 +975,11 @@ class Central:
                 st = ws.state()
                 s = ws.session or {}
                 label = "Paused" if st == WATERING and s.get("paused") else LABEL[st]
-                out.append({"id": ws.id, "location": ws.location, "state": st, "label": label,
+                # localización actual: la que usa WM_W (se puede cambiar en caliente desde su menú);
+                # si WM_W no ha informado, la del alta en WM_Registry
+                wt = self.weather.get(ws.id) or {}
+                loc = wt.get("city") or ws.location
+                out.append({"id": ws.id, "location": loc, "reg_location": ws.location, "state": st, "label": label,
                             "flow": s.get("flow", 0.0), "volume": s.get("volume", 0.0),
                             "op": s.get("op", ""), "elapsed": s.get("elapsed", 0),
                             "duration": s.get("duration", 0), "total": round(ws.total, 2),

@@ -156,7 +156,9 @@ function secLine(label, value, cls) {
 function updateCard(c, w, st = {}) {
   c.root.className = `card ${w.state}`;
   c.badge.textContent = w.label === "Paused" ? "PAUSED / Parado" : (BADGE[w.state] || w.label);
-  c.location.textContent = w.location || "—";
+  // ciudad que usa WM_W; si se ha cambiado a mano, se indica también la del alta en WM_Registry
+  const regLoc = w.reg_location && w.reg_location !== w.location ? ` (alta: ${w.reg_location})` : "";
+  c.location.textContent = (w.location || "—") + regLoc;
 
   const watering = w.state === "WATERING";
   c.supplied.hidden = !watering;
