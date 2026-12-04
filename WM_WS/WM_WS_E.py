@@ -521,8 +521,8 @@ class Engine:
 
     # --- teclado
     def menu(self):
-        self.say("Menú:  [r] regar manualmente · [f] finalizar riego · [k] simular KO/recuperar · "
-                 "[c] alterar/restaurar clave local (prueba) · [s] estado · [h] ayuda · [q] salir", "cyan")
+        self.say("Menú:  [1] regar manualmente · [2] finalizar riego · [3] simular KO/recuperar · "
+                 "[4] alterar/restaurar clave local (prueba) · [5] estado · [0] salir", "cyan")
 
     def keyboard_loop(self):
         """Menú de la WS: basta PULSAR UNA TECLA (sin Enter). Requiere 'docker run -it';
@@ -539,28 +539,28 @@ class Engine:
             if c == "":                # stdin cerrado: el engine sigue funcionando
                 while True:
                     time.sleep(3600)
-            if c == "r":
+            if c == "1":
                 try:
                     d = input("  Duración del riego en segundos [30]: ").strip()
                 except EOFError:
                     d = ""
                 self.manual_start(int(d) if d.isdigit() else 30)
-            elif c == "f":
+            elif c == "2":
                 if self.session:
                     self.end_session("MANUAL_WS")
                 else:
                     self.say("No hay ningún riego en curso", "yellow")
-            elif c == "k":
+            elif c == "3":
                 self.toggle_ko()
-            elif c == "c":
+            elif c == "4":
                 self.toggle_tamper()
-            elif c == "s":
+            elif c == "5":
                 t, col = self.status()
                 self.say(f"ESTADO: {t}  (Central: {'ok' if self.central_up else 'caída'}, "
                          f"monitor: {'ok' if self.monitor_up else 'caído'}, "
                          f"clave: {key_fingerprint(self.active_key()) or 'ninguna'}"
                          f"{' ALTERADA' if self.tampered else ''})", col)
-            elif c == "q":
+            elif c == "0":
                 self.say("Engine detenido.")
                 os._exit(0)
             elif c.strip():
