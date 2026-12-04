@@ -323,11 +323,6 @@ function renderAudit(list) {
   }), 5, "Sin registros");
 }
 
-function setConn(ok, text) {
-  $("conn").className = `conn ${ok ? "ok" : "bad"}`;
-  $("conn-text").textContent = text;
-}
-
 // ------------------------------------------------------------------ bucle de refresco
 const REFRESH_MS = 1000;
 const FETCH_TIMEOUT_MS = 4000;
@@ -354,7 +349,6 @@ async function refresh() {
     fails = 0;
     const st = state.status || {};
     document.body.classList.toggle("stale", !st.central);
-    setConn(st.central, st.central ? "WM_Central OK" : "WM_Central no disponible");
     renderServices(st, true);
     renderAlerts(state, true);
     renderCards(state.ws || [], st);
@@ -367,7 +361,6 @@ async function refresh() {
     // Un fallo suelto (p. ej. un 502 momentáneo del proxy de Railway) no significa
     // que API_Central esté caída: solo se avisa si falla varias veces seguidas.
     if (++fails >= MAX_FAILS) {
-      setConn(false, "Sin conexión con API_Central");
       document.body.classList.add("stale");
       renderServices({}, false);
       renderAlerts(last, false);

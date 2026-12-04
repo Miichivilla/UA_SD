@@ -3,7 +3,9 @@ El canal va cifrado con TLS (HTTPS) con un certificado autofirmado que se genera
 Los tokens son aleatorios, caducan a los TOKEN_TTL segundos y en la BD solo se guarda su hash SHA-256.
 """
 import argparse
+import ipaddress
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -98,6 +100,13 @@ class Registry:
             def client_ip(self):
                 return (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
 
+            def reported_ip(self, d):
+                """IP que comunica la WS (la de su PC). Por el proxy TCP de Railway solo se ve la del proxy."""
+                try:
+                    return str(ipaddress.ip_address(str(d.get("ip", "")).strip()))
+                except ValueError:
+                    return self.client_ip()
+
             def reply(self, code, data):
                 body = json.dumps(data, ensure_ascii=False).encode()
                 self.send_response(code)
@@ -191,7 +200,7 @@ class Registry:
                     return self.reply(400, {"error": "ID de WS no válido (letras, números, _ . -; máx. 32)"})
                 if not loc or "#" in loc:
                     return self.reply(400, {"error": "falta la localización (location) o contiene '#'"})
-                new, creds = reg.register(ws_id, loc, self.client_ip())
+                new, creds = reg.register(ws_id, loc, self.reported_ip(d))
                 self.reply(201 if new else 200, creds)
 
         srv = ThreadingHTTPServer(("0.0.0.0", self.args.port), Handler)
@@ -209,19 +218,23 @@ class Registry:
 
 
 def main():
+    # BD y certificado en el volumen de Railway si lo hay (Railway define RAILWAY_VOLUME_MOUNT_PATH)
+    data = env("WM_DATA_DIR", env("RAILWAY_VOLUME_MOUNT_PATH", "."))
     ap = argparse.ArgumentParser(description="WM_Registry - registro de WS (API REST HTTPS)")
     ap.add_argument("--port", type=int, default=int(env("PORT", env("REGISTRY_PORT", 8443))))
-    ap.add_argument("--db", default=env("REGISTRY_DB", "registry.db"))
+    ap.add_argument("--db", default=env("REGISTRY_DB", os.path.join(data, "registry.db")))
     ap.add_argument("--ttl", type=int, default=int(env("TOKEN_TTL", 600)), help="caducidad del token (s)")
     ap.add_argument("--api-key", default=env("REGISTRY_API_KEY"), help="clave que deben enviar los clientes")
-    ap.add_argument("--cert", default=env("REGISTRY_CERT", "certs/registry_cert.pem"))
-    ap.add_argument("--key", default=env("REGISTRY_KEY", "certs/registry_key.pem"))
+    ap.add_argument("--cert", default=env("REGISTRY_CERT", os.path.join(data, "certs", "registry_cert.pem")))
+    ap.add_argument("--key", default=env("REGISTRY_KEY", os.path.join(data, "certs", "registry_key.pem")))
     ap.add_argument("--no-tls", dest="tls", action="store_false", default=env("REGISTRY_TLS", "1") != "0",
                     help="servir HTTP plano (solo detrás de un proxy HTTPS)")
     args = ap.parse_args()
     print(color("=" * 64, "cyan"))
     print(color("  WM_Registry", "bold"))
     print(color("=" * 64, "cyan"), flush=True)
+    os.makedirs(os.path.dirname(os.path.abspath(args.db)), exist_ok=True)
+    say(f"Datos persistentes: BD {os.path.abspath(args.db)} · certificado {os.path.abspath(args.cert)}", "cyan")
     try:
         Registry(args).serve()
     except KeyboardInterrupt:

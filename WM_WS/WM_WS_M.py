@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 
 from wm_common import (ConnectionClosed, FramedConn, HttpUnavailable, ProtocolError, client_ssl_context, color,
-                       connect, env, http_json, key_fingerprint, log, parse_hostport, split_msg)
+                       connect, env, http_json, key_fingerprint, local_ip, log, parse_hostport, split_msg)
 
 
 class AuthDenied(Exception):
@@ -27,6 +27,9 @@ class Monitor:
         self.args = args
         self.central_host, self.central_port = parse_hostport(args.central)
         self.ws_id = args.id
+        # IP del PC de la WS para la auditoría. Dentro de Docker local_ip() da la IP del contenedor y,
+        # además, la Central y el Registry ven la IP del proxy de Railway: por eso la WS la comunica.
+        self.ip = args.ip or local_ip()
         self.location = args.location or ""
         self.log_tag = f"{self.ws_id} MONITOR"
         self.lock = threading.Lock()
@@ -97,7 +100,7 @@ class Monitor:
             self.say("Falta la localización de la WS para darla de alta", "red")
             return False
         try:
-            code, d = self.registry("PUT", f"/api/ws/{self.ws_id}", {"location": loc})
+            code, d = self.registry("PUT", f"/api/ws/{self.ws_id}", {"location": loc, "ip": self.ip})
         except HttpUnavailable as e:
             self.say(f"WM_Registry no responde ({self.args.registry}): {e}", "red")
             return False
@@ -151,7 +154,7 @@ class Monitor:
             if (self.creds.get("expires") or 0) < time.time() + 2:
                 self.say("El token de WM_Registry ha caducado: renovándolo...", "yellow")
                 self.renew_token()
-            r = split_msg(conn.request(f"AUTH#{self.ws_id}#{self.creds['token']}", timeout=12))
+            r = split_msg(conn.request(f"AUTH#{self.ws_id}#{self.creds['token']}#{self.ip}", timeout=12))
             if r[0] == "OK":
                 self.location = r[2] if len(r) > 2 and r[2] else self.location
                 self.blocked = len(r) > 3 and r[3] == "1"
@@ -171,6 +174,30 @@ class Monitor:
                 retried = True
                 continue
             raise AuthDenied(code, reason)
+
+    def probe_unregistered(self):
+        """Opción [3] sin credenciales: la WS intenta autenticarse igualmente (token vacío) para que
+        WM_Central consulte a WM_Registry y devuelva la denegación (queda en la auditoría)."""
+        try:
+            conn = connect(self.central_host, self.central_port, timeout=5, ssl_ctx=self.central_ctx)
+            try:
+                r = split_msg(conn.request(f"AUTH#{self.ws_id}##{self.ip}", timeout=12))
+                try:
+                    conn.send("FIN", timeout=2)
+                except (ConnectionClosed, ProtocolError, OSError):
+                    pass
+            finally:
+                conn.close()
+        except (ConnectionClosed, ProtocolError, ssl.SSLError, OSError) as e:
+            self.say(f"Imposible conectar con WM_Central ({self.central_host}:{self.central_port}): {e}", "red")
+            return
+        if r[0] == "OK":
+            self.say("WM_Central ha aceptado la autenticación", "green")
+        else:
+            code = r[1] if len(r) > 1 else "DENIED"
+            reason = r[2] if len(r) > 2 else code
+            self.say(f"WM_Central ha DENEGADO la autenticación ({code}): {reason}. "
+                     f"Use la opción [1] del menú para darse de alta", "red")
 
     # ------------------------------------------------------------------ enlace con Central
     def central_connection_loop(self):
@@ -352,7 +379,9 @@ class Monitor:
                     self.do_unregister()
             elif op == "3":
                 if not self.creds:
-                    self.say("Primero hay que darse de alta en WM_Registry (opción 1)", "yellow")
+                    self.say("WS sin credenciales de WM_Registry: se intenta la autenticación igualmente...",
+                             "yellow")
+                    self.probe_unregistered()
                 else:
                     self.say("Solicitando nueva autenticación a WM_Central...", "cyan")
                     self.reauth.set()
@@ -375,6 +404,8 @@ def main():
     parser.add_argument("--central-ca", default=env("CENTRAL_CA"), help="certificado de WM_Central (verificación)")
     parser.add_argument("--id", default=env("WS_ID"), required=env("WS_ID") is None, help="ID de la WS")
     parser.add_argument("--location", default=env("WS_LOCATION"), help="ubicación para el alta en WM_Registry")
+    parser.add_argument("--ip", default=env("WS_IP"),
+                        help="IP del PC de la WS para la auditoría (por defecto, la local)")
     parser.add_argument("--data-dir", default=env("WM_DATA_DIR", "./data"), help="carpeta de las credenciales")
     parser.add_argument("--auto", action="store_true", default=env("WS_AUTO", "0") == "1",
                         help="darse de alta automáticamente (sin usar el menú)")

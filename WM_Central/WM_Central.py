@@ -1,5 +1,7 @@
 import argparse
+import ipaddress
 import json
+import os
 import secrets
 import socket
 import sqlite3
@@ -22,6 +24,14 @@ MAX_CTL_AGE = 30            # s: órdenes de API_Central más antiguas se ignora
 WMW_TIMEOUT = 15            # s sin informes de WM_W -> "WM_W no disponible"
 REGISTRY_POLL = 5           # s entre consultas del listado de WM_Registry
 GHOST_CONFIRM = 4           # s que la WS debe contradecir a la Central antes de cerrar un riego fantasma
+
+
+def valid_ip(s):
+    """Devuelve la IP si el texto es una IPv4/IPv6 válida; si no, None (no se audita basura)."""
+    try:
+        return str(ipaddress.ip_address(str(s).strip()))
+    except ValueError:
+        return None
 
 
 def owned_consumer(bus, topics, group):
@@ -814,10 +824,13 @@ class Central:
                 code = m[0]
                 if code == "AUTH" and len(m) >= 2:
                     rid, tok = m[1], (m[2] if len(m) > 2 else "")
+                    # la WS informa de la IP de su PC (por el proxy TCP de Railway solo se ve la del proxy)
+                    ip = valid_ip(m[3]) if len(m) > 3 else None
+                    ip = ip or addr[0]
                     if ws_id and rid != ws_id:
                         fc.send("DENIED#PROTOCOL#esta conexión ya pertenece a otra WS")
                         continue
-                    reply = self.authenticate(rid, tok, ip, token)
+                    reply = self.authenticate(rid, tok, ip, token, addr[0])
                     if reply.startswith("OK"):
                         ws_id = rid
                     fc.send(reply)
@@ -840,7 +853,7 @@ class Central:
             if ws_id:
                 self.set_disconnected(ws_id, token, "conexión con el monitor cerrada")
 
-    def authenticate(self, rid, tok, ip, conn_token):
+    def authenticate(self, rid, tok, ip, conn_token, peer=None):
         """AUTH#id#token: valida el token en WM_Registry y entrega la clave simétrica ÚNICA de la WS."""
         with self.lock:
             ws = self.ws.get(rid)
@@ -849,12 +862,12 @@ class Central:
         if dup:
             reason = "ya hay un monitor activo con ese ID"
             say(f"[AUTH] WS {rid} DENEGADA desde {ip}: {reason}", "red")
-            self.audit("AUTENTICACION_FALLIDA", who=rid, ip=ip, desc=reason, codigo="DUPLICATE")
+            self.audit("AUTENTICACION_FALLIDA", who=rid, ip=ip, desc=reason, codigo="DUPLICATE", ip_conexion=peer)
             return f"DENIED#DUPLICATE#{reason}"
         ok, code, reason, loc, exp = self.validate_token(rid, tok)
         if not ok:
             say(f"[AUTH] WS {rid} DENEGADA desde {ip}: {reason}", "red")
-            self.audit("AUTENTICACION_FALLIDA", who=rid, ip=ip, desc=reason, codigo=code)
+            self.audit("AUTENTICACION_FALLIDA", who=rid, ip=ip, desc=reason, codigo=code, ip_conexion=peer)
             return f"DENIED#{code}#{reason}"
         with self.lock:
             ws = self.ws.get(rid)
@@ -876,7 +889,7 @@ class Central:
             f"{'Clave simétrica NUEVA' if new_key_issued else 'Clave simétrica vigente'} entregada "
             f"(huella {key_fingerprint(ws.key)})", "green")
         self.audit("AUTENTICACION_OK", who=rid, ip=ip, desc="credenciales de WM_Registry válidas",
-                   clave_nueva=new_key_issued, huella_clave=key_fingerprint(ws.key))
+                   clave_nueva=new_key_issued, huella_clave=key_fingerprint(ws.key), ip_conexion=peer)
         return reply
 
     def on_health(self, ws_id, token, health, reason):
@@ -1055,21 +1068,27 @@ class Central:
 
 
 def main():
+    # Datos persistentes (BD, auditoría y certificado) en el volumen de Railway si lo hay:
+    # Railway define RAILWAY_VOLUME_MOUNT_PATH al montar un volumen. WM_DATA_DIR permite indicarlo a mano.
+    data = env("WM_DATA_DIR", env("RAILWAY_VOLUME_MOUNT_PATH", "."))
     ap = argparse.ArgumentParser(description="WM_Central - Central de WaterManagement")
     ap.add_argument("--port", type=int, default=int(env("WM_PORT", 5050)), help="puerto de sockets TLS para los WM_WS_M")
     ap.add_argument("--kafka", default=env("KAFKA_BOOTSTRAP", "localhost:9092"), help="host:puerto del broker Kafka")
-    ap.add_argument("--db", default=env("WM_DB", "wmcentral.db"), help="fichero SQLite")
+    ap.add_argument("--db", default=env("WM_DB", os.path.join(data, "wmcentral.db")), help="fichero SQLite")
     ap.add_argument("--registry", default=env("REGISTRY_URL", "https://localhost:8443"), help="URL de WM_Registry")
     ap.add_argument("--registry-key", default=env("REGISTRY_API_KEY"), help="API key de WM_Registry")
     ap.add_argument("--registry-ca", default=env("REGISTRY_CA"), help="certificado de WM_Registry para verificarlo")
-    ap.add_argument("--cert", default=env("CENTRAL_CERT", "certs/central_cert.pem"), help="certificado TLS")
-    ap.add_argument("--key", default=env("CENTRAL_KEY", "certs/central_key.pem"), help="clave privada TLS")
-    ap.add_argument("--audit", default=env("WM_AUDIT", "audit.log"), help="fichero del log de auditoría")
+    ap.add_argument("--cert", default=env("CENTRAL_CERT", os.path.join(data, "certs", "central_cert.pem")), help="certificado TLS")
+    ap.add_argument("--key", default=env("CENTRAL_KEY", os.path.join(data, "certs", "central_key.pem")), help="clave privada TLS")
+    ap.add_argument("--audit", default=env("WM_AUDIT", os.path.join(data, "audit.log")), help="fichero del log de auditoría")
     args = ap.parse_args()
 
     print(color("=" * 64, "cyan"))
     print(color("  WM_Central · WaterManagement", "bold"))
     print(color("=" * 64, "cyan"), flush=True)
+    os.makedirs(os.path.dirname(os.path.abspath(args.db)), exist_ok=True)
+    say(f"Datos persistentes: BD {os.path.abspath(args.db)} · auditoría {os.path.abspath(args.audit)} · "
+        f"certificado {os.path.abspath(args.cert)}", "cyan")
     c = Central(args)
     for t in (c.socket_server, c.kafka_thread, c.watchdog, c.registry_loop):
         threading.Thread(target=t, daemon=True).start()
