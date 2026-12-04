@@ -260,6 +260,8 @@ footer { text-align: center; color: var(--muted); font-size: 12px; padding: 8px 
 .sec-row.bad .sec-value { color: #ffe4e4; text-decoration: underline wavy rgba(255,255,255,.6); }
 .sec-row.warn .sec-value { opacity: .85; font-style: italic; }
 .weather { font-size: 12px; padding: 4px 8px; border-radius: 6px; background: rgba(0, 0, 0, .12); }
+.weather.warn { background: rgba(120, 53, 15, .45); color: #fde68a; }
+.weather.muted { opacity: .75; font-style: italic; }
 .weather.alert { background: rgba(127, 29, 29, .55); color: #fff; font-weight: 600; }
 .btn.revoke { background: #6d28d9; }
 .card.OUT_OF_SERVICE .btn.revoke { color: #fff; }

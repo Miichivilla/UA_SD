@@ -10,6 +10,17 @@ import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 
+
+def _set_timezone():
+    """Hora de España en logs y auditoría (los contenedores usan UTC por defecto).
+    Se usa la regla POSIX porque la imagen python:slim no trae el paquete tzdata."""
+    os.environ["TZ"] = os.environ.get("TZ") or "CET-1CEST,M3.5.0,M10.5.0/3"
+    if hasattr(time, "tzset"):      # tzset no existe en Windows
+        time.tzset()
+
+
+_set_timezone()
+
 # 1. utilidades
 _COLORS = {
     "red": "\033[91m", "green": "\033[92m", "yellow": "\033[93m", "blue": "\033[94m",
@@ -56,7 +67,7 @@ def local_ip():
     """IP local de la máquina (la que se usaría para salir a Internet)."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        s.connect(("8.8.8.8", 80))        
+        s.connect(("8.8.8.8", 80))          
         return s.getsockname()[0]
     except OSError:
         return "127.0.0.1"
@@ -95,8 +106,7 @@ def build_frame(text: str) -> bytes:
 
 class FramedConn:
     """Conexión TCP que intercambia mensajes de texto empaquetados en tramas.
-    Los protocolos son  'pregunta -> respuesta', así que no
-    hay dos mensajes cruzándose a la vez por el mismo socket.."""
+    Los protocolos de la práctica son siempre 'pregunta -> respuesta'"""
 
     def __init__(self, sock, peer=None):
         self.sock = sock

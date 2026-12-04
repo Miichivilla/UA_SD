@@ -251,8 +251,8 @@ class WeatherOffice:
             while True:
                 time.sleep(3600)
         while True:
-            print(color("\n  [1] Ver WS y clima  [2] Asignar/cambiar ciudad de una WS  [3] Quitar ciudad manual"
-                        "  [4] API key OpenWeather  [5] URL API_Central  [0] Salir", "cyan"), flush=True)
+            print(color("\n  [1]Ver WS y clima  [2]Asignar/cambiar ciudad de una WS  [3]Quitar ciudad manual"
+                        "  [4]API key OpenWeather  [5]URL API_Central  [0]Salir", "cyan"), flush=True)
             try:
                 op = input("  Opción: ").strip()
             except EOFError:
@@ -307,6 +307,9 @@ def main():
     w = WeatherOffice(args)
     say(f"API_Central: {w.cfg['api_central']} · ciudades: {args.cities} ({w.describe(w.cities)}) · "
         f"consulta cada {args.interval:g} s", "cyan")
+    if os.path.exists("/.dockerenv") and any(h in w.cfg["api_central"] for h in ("localhost", "127.0.0.1")):
+        say("AVISO: dentro de Docker 'localhost' es el propio contenedor, no API_Central. El clima NO llegará "
+            "al Front: indica la URL de Railway con la opción [5] o con -e API_CENTRAL_URL=...", "yellow")
     threading.Thread(target=w.loop, daemon=True).start()
     try:
         w.menu()

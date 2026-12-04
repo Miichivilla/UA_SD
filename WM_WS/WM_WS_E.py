@@ -615,7 +615,7 @@ def main():
     ap.add_argument("--data-dir", default=env("WM_DATA_DIR", "./data"), help="carpeta del estado persistente")
     args = ap.parse_args()
     print(color("=" * 64, "cyan"))
-    print(color("  WM_WS_E · Engine de la Watering Station", "bold"))
+    print(color("  WM_WS_E · Engine", "bold"))
     print(color("=" * 64, "cyan"), flush=True)
     e = Engine(args)
     e.kafka_init()

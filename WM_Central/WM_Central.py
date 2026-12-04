@@ -968,7 +968,6 @@ class Central:
                             "duration": s.get("duration", 0), "total": round(ws.total, 2),
                             "reason": ws.health_reason if st == LEAK else "",
                             "health": ws.health if ws.connected else None, "blocked": ws.blocked,
-                            # --- Release 2
                             "detail": ws.detail(), "registered": ws.registered, "ip": ws.ip,
                             "authenticated": bool(ws.key), "revoked": ws.revoked,
                             "key_fp": key_fingerprint(ws.key),
@@ -1056,7 +1055,7 @@ class Central:
 
 
 def main():
-    ap = argparse.ArgumentParser(description="WM_Central - Central de WaterManagement (Release 2)")
+    ap = argparse.ArgumentParser(description="WM_Central - Central de WaterManagement")
     ap.add_argument("--port", type=int, default=int(env("WM_PORT", 5050)), help="puerto de sockets TLS para los WM_WS_M")
     ap.add_argument("--kafka", default=env("KAFKA_BOOTSTRAP", "localhost:9092"), help="host:puerto del broker Kafka")
     ap.add_argument("--db", default=env("WM_DB", "wmcentral.db"), help="fichero SQLite")

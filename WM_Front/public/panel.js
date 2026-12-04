@@ -153,7 +153,7 @@ function secLine(label, value, cls) {
   return row;
 }
 
-function updateCard(c, w) {
+function updateCard(c, w, st = {}) {
   c.root.className = `card ${w.state}`;
   c.badge.textContent = w.label === "Paused" ? "PAUSED / Parado" : (BADGE[w.state] || w.label);
   c.location.textContent = w.location || "—";
@@ -195,18 +195,25 @@ function updateCard(c, w) {
   );
   if (w.ip) c.sec.append(secLine("IP monitor", w.ip));
 
+  // Clima (WM_W -> API_Central): siempre visible, y si no hay datos se explica por qué
   const wt = w.weather;
-  c.weather.hidden = !wt;
-  if (wt) {
+  c.weather.hidden = false;
+  if (wt && !wt.error) {
     const temp = wt.temp !== null && wt.temp !== undefined ? `${Number(wt.temp).toFixed(1)} ºC` : "—";
-    c.weather.textContent = wt.error
-      ? `☁ ${wt.city}: ${wt.error}`
-      : `☁ ${wt.city}: ${temp} · ${wt.desc || ""}${wt.alert ? ` · ALERTA: ${wt.reason}` : ""}`;
+    c.weather.textContent = `☁ ${wt.city}: ${temp} · ${wt.desc || ""}${wt.alert ? ` · ALERTA: ${wt.reason}` : ""}`;
     c.weather.className = `weather ${wt.alert ? "alert" : ""}`;
+  } else if (wt) {
+    c.weather.textContent = `☁ ${wt.city}: ${wt.error}`;
+    c.weather.className = "weather warn";
+  } else {
+    c.weather.textContent = st.wm_w
+      ? "☁ Sin datos de clima: asigna una ciudad a esta WS en WM_W (opción 2 o ciudades.txt)"
+      : "☁ Clima no disponible: WM_W no está informando a API_Central";
+    c.weather.className = "weather muted";
   }
 }
 
-function renderCards(list) {
+function renderCards(list, st = {}) {
   const grid = $("grid");
   $("empty").hidden = list.length > 0;
   const seen = new Set();
@@ -216,7 +223,7 @@ function renderCards(list) {
       cards[w.id] = createCard(w.id);
       grid.append(cards[w.id].root);
     }
-    updateCard(cards[w.id], w);
+    updateCard(cards[w.id], w, st);
   }
   for (const id of Object.keys(cards)) {
     if (!seen.has(id)) {
@@ -350,7 +357,7 @@ async function refresh() {
     setConn(st.central, st.central ? "WM_Central OK" : "WM_Central no disponible");
     renderServices(st, true);
     renderAlerts(state, true);
-    renderCards(state.ws || []);
+    renderCards(state.ws || [], st);
     renderEvents(state.events || []);
     renderWaterings(state.waterings || []);
     renderOperators(state.operators || []);

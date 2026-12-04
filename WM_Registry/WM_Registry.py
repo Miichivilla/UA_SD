@@ -220,7 +220,7 @@ def main():
                     help="servir HTTP plano (solo detrás de un proxy HTTPS)")
     args = ap.parse_args()
     print(color("=" * 64, "cyan"))
-    print(color("  WM_Registry · WaterManagement", "bold"))
+    print(color("  WM_Registry", "bold"))
     print(color("=" * 64, "cyan"), flush=True)
     try:
         Registry(args).serve()
