@@ -194,7 +194,7 @@ class Engine:
         self.crypto_error = ""
         if key:
             self.say(f"Clave de cifrado simétrico {'nueva ' if old else ''}recibida del monitor "
-                     f"(huella {key_fingerprint(key)})", "cyan")
+                     f"(clave {key_fingerprint(key)})", "cyan")
         else:
             self.say("Clave de cifrado retirada (claves revocadas por WM_Central): FUERA DE SERVICIO", "orange")
             with self.lock:
@@ -570,10 +570,10 @@ class Engine:
         """Prueba de la guía: cambiar la clave simétrica SOLO en este extremo."""
         if self.tampered:
             self.tampered = None
-            self.say(f"*** PRUEBA: clave local RESTAURADA (huella {key_fingerprint(self.key)}) ***", "green")
+            self.say(f"*** PRUEBA: clave local RESTAURADA (clave {key_fingerprint(self.key)}) ***", "green")
         elif self.key:
             self.tampered = new_key()
-            self.say(f"*** PRUEBA: clave local CAMBIADA solo en el engine (huella "
+            self.say(f"*** PRUEBA: clave local CAMBIADA solo en el engine (clave "
                      f"{key_fingerprint(self.tampered)}): la Central no entenderá los mensajes ***", "red")
         else:
             self.say("Todavía no hay clave de cifrado", "yellow")

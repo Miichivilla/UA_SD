@@ -152,7 +152,7 @@ class Monitor:
             self.authenticated = True
             self.wait_reason = None
             self.say(f"Autenticada en WM_Central por socket seguro TLS · ubicación {self.location} · "
-                     f"clave de cifrado simétrico recibida (huella {key_fingerprint(self.key)}) · "
+                     f"clave de cifrado simétrico recibida (Clave {key_fingerprint(self.key)}) · "
                      f"token válido hasta las {hhmmss(self.creds.get('expires'))}", "green")
             return
         code = r[1] if len(r) > 1 else "DENIED"
