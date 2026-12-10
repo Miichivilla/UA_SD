@@ -13,7 +13,7 @@ from collections import deque
 from datetime import datetime
 
 from wm_common import (T_CMD, T_CTL, T_EVT, T_FO, T_REQ, T_STATE, T_STATUS, ConnectionClosed, Consumer,
-                       CryptoError, FramedConn, TopicPartition, HttpUnavailable, ProtocolError, client_ssl_context, color, connect_kafka, env,
+                       CryptoError, Fernet, FramedConn, TopicPartition, HttpUnavailable, ProtocolError, client_ssl_context, color, connect_kafka, env,
                        http_json, key_fingerprint, log, new_id, new_key, poll_json, seal, server_ssl_context, sha256,
                        split_msg, unseal)
 
@@ -148,7 +148,6 @@ class WS:
         self.health_reason = ""
         self.session = None           # riego en curso: dict(req_id, op, duration, flow, volume, elapsed)
         self.total = 0.0              # litros totales suministrados (histórico)
-        # --- Release 2
         self.key = None               # clave simétrica (Fernet) ÚNICA de esta WS
         self.revoked = False          # claves revocadas: debe reautenticarse desde WM_WS_M
         self.token_sha = None         # hash del último token validado (caché si WM_Registry cae)
@@ -160,10 +159,14 @@ class WS:
         self.ip = None                # IP del monitor
         self.last_hb = 0.0            # último latido cifrado del engine (Kafka)
         self.ghost_since = None       # desde cuándo la WS dice no tener el riego que la Central cree en curso
+        self.token_expired = False    # el token de WM_Registry ha caducado: la WS empieza desde cero
+        self.closed_by_central = False  # WM_Central cerró la conexión (claves revocadas o token caducado)
+        self.orig_key = None          # clave real mientras la de la Central está alterada (prueba de cifrado)
 
     def state(self):
         if not self.connected:
-            return DISCONNECTED
+            # si la conexión la ha cerrado la Central (revocación / token caducado) la WS está FUERA DE SERVICIO
+            return OUT if self.closed_by_central else DISCONNECTED
         if self.health == "KO":
             return LEAK
         if self.blocked or self.revoked or not self.key or self.crypto_error:
@@ -185,6 +188,8 @@ class WS:
             return self.health_reason
         if self.blocked:
             return "Bloqueada por WM_Central"
+        if self.token_expired:
+            return "Token caducado: debe registrarse [1] y autenticarse [3] de nuevo desde WM_WS_M"
         if self.revoked:
             return "Claves revocadas: debe reautenticarse desde WM_WS_M"
         if not self.key:
@@ -210,13 +215,15 @@ class Central:
         self.interrupted = {}     # req_id -> sesión cortada por fuga/desconexión (falta el END)
         self.bus = None
         self.prev_state = {}      # para auditar los cambios de estado de las WS
-        # --- Release 2
         self.reg_ctx = client_ssl_context(args.registry_ca)
         self.registry_up, self.registry_msg = None, ""
         self.weather = {}         # ws_id -> último informe de WM_W
         self.weather_svc = {"ok": None, "msg": "", "ts": 0}   # estado de la conexión WM_W <-> OpenWeather
         self.wmw_up, self.wmw_last, self.wmw_ip = None, 0.0, None
+        self.keys_lock = threading.Lock()
+        self.keys_mtime = None    # última modificación conocida del fichero de claves
         self.load_from_db()
+        self.save_keys_file()     # el fichero de claves se genera a partir de la BD al arrancar
 
     # ------------------------------------------------------------------ arranque
     def load_from_db(self):
@@ -238,6 +245,91 @@ class Central:
         say(f"Base de datos cargada: {len(self.ws)} WS registradas "
             f"({', '.join(self.ws) or 'ninguna'}). Todas DESCONECTADAS hasta que conecte su monitor.", "cyan")
         self.audit("CENTRAL_ARRANQUE", desc=f"WM_Central iniciada con {len(self.ws)} WS en la BD")
+
+    # ------------------------------------------------------------------ fichero de claves de las WS
+    def save_keys_file(self):
+        """Vuelca las claves simétricas vigentes a un fichero JSON {ws: clave} (fuera del código).
+        Si se edita a mano la clave de una WS, la Central la aplica en caliente (ver load_keys_file)."""
+        with self.lock:
+            data = {w.id: w.key for w in sorted(self.ws.values(), key=lambda w: w.id) if w.key}
+        with self.keys_lock:
+            try:
+                tmp = self.args.keys + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2)
+                os.replace(tmp, self.args.keys)
+                try:
+                    os.chmod(self.args.keys, 0o600)
+                except OSError:
+                    pass
+                self.keys_mtime = os.path.getmtime(self.args.keys)
+            except OSError as e:
+                log("CENTRAL", f"No se pudo escribir el fichero de claves: {e}", "red")
+
+    def load_keys_file(self):
+        """Si el fichero de claves ha cambiado (editado a mano), aplica las claves nuevas SOLO en la Central."""
+        with self.keys_lock:
+            try:
+                mt = os.path.getmtime(self.args.keys)
+            except OSError:
+                return
+            if mt == self.keys_mtime:
+                return
+            self.keys_mtime = mt
+            try:
+                with open(self.args.keys, encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    raise ValueError("se esperaba un objeto {WS: clave}")
+            except (OSError, ValueError) as e:
+                say(f"Fichero de claves {self.args.keys} no válido: {e}", "red")
+                return
+        for ws_id, key in data.items():
+            with self.lock:
+                ws = self.ws.get(ws_id)
+                current = ws.key if ws else None
+            if not current or not key or key == current:
+                continue                     # WS sin clave (revocada / pendiente) o sin cambios
+            try:
+                Fernet(str(key).encode())
+            except (ValueError, TypeError):
+                say(f"Fichero de claves: la clave de {ws_id} no es una clave Fernet válida (se ignora)", "red")
+                continue
+            self.set_central_key(ws_id, str(key), "CENTRAL (fichero de claves)", "local")
+
+    def set_central_key(self, ws_id, key, who="CENTRAL", ip=None):
+        """Cambia la clave simétrica de una WS SOLO en la Central (la WS sigue con la suya):
+        la comunicación con esa WS falla hasta que las claves vuelvan a coincidir."""
+        with self.lock:
+            ws = self.ws.get(ws_id)
+            if ws is None or not ws.key:
+                return
+            if ws.orig_key is None:
+                ws.orig_key = ws.key
+            old_fp = key_fingerprint(ws.key)
+            ws.key = key
+            restored = key == ws.orig_key
+            if restored:
+                ws.orig_key = None
+            self.save_ws(ws)
+        if restored:
+            say(f"Clave de {ws_id} RESTAURADA en WM_Central (huella {key_fingerprint(key)})", "green")
+        else:
+            say(f"*** PRUEBA: clave de {ws_id} CAMBIADA solo en WM_Central (huella {key_fingerprint(key)}): "
+                f"la WS no entenderá los mensajes ***", "red")
+        self.audit("CLAVE_RESTAURADA" if restored else "CLAVE_MODIFICADA", who=who, ip=ip, ws=ws_id,
+                   huella_anterior=old_fp, huella_nueva=key_fingerprint(key))
+
+    def tamper_key(self, ws_id, who="CENTRAL", ip=None):
+        """Orden 'clave <WS>': alterna entre una clave distinta (solo en la Central) y la clave real."""
+        with self.lock:
+            ws = self.ws.get(ws_id)
+            key, orig = (ws.key, ws.orig_key) if ws else (None, None)
+        if not key:
+            say(f"{ws_id} no tiene clave de cifrado: no se puede alterar", "yellow")
+            return
+        self.set_central_key(ws_id, orig or new_key(), who, ip)
+        self.save_keys_file()
 
     def save_ws(self, ws):
         self.db.q("""INSERT INTO ws(id, location, blocked, key, revoked, token_sha, token_exp, weather_alert, ip)
@@ -619,6 +711,8 @@ class Central:
                 self.audit("WS_ACTIVADA", who=who, ip=ip, desc=f"{ws_id} activada", ws=ws_id)
             elif action == "revoke":
                 self.revoke(ws_id, who, ip)
+            elif action == "tamper":
+                self.tamper_key(ws_id, who, ip)
 
     def revoke(self, ws_id, who="CENTRAL", ip=None, why="restauración de claves solicitada"):
         """Restaurar (revocar) las claves de una WS: se borra su clave y queda FUERA DE SERVICIO
@@ -630,18 +724,37 @@ class Central:
             fp = key_fingerprint(ws.key)
             if ws.session:
                 self.cut_session(ws, "claves revocadas por WM_Central")      # STOP aún con la clave antigua
-            ws.key, ws.revoked, ws.crypto_error = None, True, ""
+            ws.key, ws.revoked, ws.crypto_error, ws.orig_key = None, True, "", None
             self.save_ws(ws)
+        self.save_keys_file()
         say(f"CLAVES REVOCADAS de {ws_id} ({why}). La WS queda FUERA DE SERVICIO hasta que se reautentique",
             "orange")
         self.audit("CLAVES_REVOCADAS", who=who, ip=ip, desc=why, ws=ws_id, huella_clave_borrada=fp)
+
+    def expire_token(self, ws_id):
+        """El token con el que se autenticó la WS ha caducado: se borra su clave y se cierra la conexión con
+        su monitor. La WS empieza desde cero: alta en WM_Registry [1] y autenticación en WM_Central [3]."""
+        with self.lock:
+            ws = self.ws.get(ws_id)
+            if ws is None or ws.token_expired:
+                return
+            fp = key_fingerprint(ws.key)
+            if ws.session:
+                self.cut_session(ws, "token de la WS caducado")              # STOP aún con la clave antigua
+            ws.key, ws.token_expired, ws.crypto_error, ws.orig_key, ws.token_sha = None, True, "", None, None
+            self.save_ws(ws)
+        self.save_keys_file()
+        say(f"TOKEN CADUCADO de {ws_id}: se borra su clave y se cierra la conexión. "
+            f"Debe registrarse y autenticarse de nuevo", "orange")
+        self.audit("TOKEN_CADUCADO", who=ws_id, ip=ws.ip, desc="token de WM_Registry caducado: la WS empieza desde cero",
+                   huella_clave_borrada=fp)
 
     # ---------------------------- API_Central -> Central (Kafka)
     def on_ctl(self, m):
         if time.time() - float(m.get("ts", time.time())) > MAX_CTL_AGE:
             return
         t = m.get("t")
-        if t == "ORDER" and m.get("action") in ("start", "block", "activate", "revoke"):
+        if t == "ORDER" and m.get("action") in ("start", "block", "activate", "revoke", "tamper"):
             say(f"Orden '{m['action']}' sobre {m.get('ws')} recibida desde {m.get('who', 'FRONT')} "
                 f"({m.get('ip') or '-'})", "cyan")
             threading.Thread(target=self.order, daemon=True,
@@ -818,6 +931,7 @@ class Central:
         token = object()
         ws_id = None
         ip = addr[0]
+        why = "conexión con el monitor cerrada"
         try:
             while True:
                 m = split_msg(fc.recv(timeout=10))
@@ -837,8 +951,18 @@ class Central:
                 elif code == "STATUS" and ws_id and len(m) >= 3:
                     self.on_health(ws_id, token, m[2], m[3] if len(m) > 3 else "")
                     ws = self.ws[ws_id]
+                    if ws.token_expired:
+                        # se avisa al monitor y se CIERRA la conexión: debe registrarse y autenticarse de nuevo
+                        ws.closed_by_central = True
+                        why = "conexión cerrada por WM_Central (token caducado)"
+                        fc.send("EXPIRED#Token de WM_Registry caducado: registre y autentique de nuevo la WS")
+                        return
                     if ws.revoked or not ws.key:
+                        # se avisa al monitor y se CIERRA la conexión: debe volver a autenticarse desde su menú
+                        ws.closed_by_central = True
+                        why = "conexión cerrada por WM_Central (claves revocadas)"
                         fc.send("REVOKED#Claves revocadas por WM_Central")
+                        return
                     else:
                         fc.send(f"ACK#{int(ws.blocked)}#{int(ws.weather_alert)}")
                 elif code == "FIN":
@@ -851,7 +975,7 @@ class Central:
         finally:
             fc.close()
             if ws_id:
-                self.set_disconnected(ws_id, token, "conexión con el monitor cerrada")
+                self.set_disconnected(ws_id, token, why)
 
     def authenticate(self, rid, tok, ip, conn_token, peer=None):
         """AUTH#id#token: valida el token en WM_Registry y entrega la clave simétrica ÚNICA de la WS."""
@@ -878,6 +1002,7 @@ class Central:
             if new_key_issued:
                 ws.key = new_key()
             ws.revoked, ws.crypto_error, ws.registered = False, "", True
+            ws.token_expired, ws.closed_by_central, ws.orig_key = False, False, None
             ws.location = loc or ws.location
             ws.token_sha, ws.token_exp, ws.ip = sha256(tok), exp, ip
             if ws.conn_token is not conn_token:
@@ -885,6 +1010,8 @@ class Central:
                 ws.health, ws.health_reason = "KO", "esperando al engine"
             self.save_ws(ws)
             reply = f"OK#{rid}#{ws.location}#{int(ws.blocked)}#{int(ws.weather_alert)}#{ws.key}"
+        if new_key_issued:
+            self.save_keys_file()
         say(f"[AUTH] WS {rid} autenticada (monitor {ip}). "
             f"{'Clave simétrica NUEVA' if new_key_issued else 'Clave simétrica vigente'} entregada "
             f"(huella {key_fingerprint(ws.key)})", "green")
@@ -935,6 +1062,10 @@ class Central:
                 for ws in list(self.ws.values()):
                     if ws.connected and now - ws.last_seen > HEARTBEAT_TIMEOUT:
                         self.set_disconnected(ws.id, ws.conn_token, "sin latidos del monitor")
+                # tokens caducados de las WS conectadas: la WS empieza desde cero
+                tok_expired = [ws.id for ws in self.ws.values()
+                               if ws.connected and ws.key and not ws.token_expired
+                               and ws.token_exp and ws.token_exp < now]
                 expired = [(r, p) for r, p in self.pending.items() if now - p["t0"] > START_TIMEOUT]
                 for r, _ in expired:
                     self.pending.pop(r)
@@ -946,6 +1077,9 @@ class Central:
                         self.prev_state[ws.id] = st
                         if prev is not None:
                             changes.append((ws.id, ws.ip, prev, st, ws.detail()))
+            for ws_id in tok_expired:
+                self.expire_token(ws_id)
+            self.load_keys_file()                                 # ¿se ha editado a mano el fichero de claves?
             for ws_id, ip, prev, st, det in changes:
                 extra = {"detalle": det} if det else {}
                 self.audit("CAMBIO_ESTADO_WS", who=ws_id, ip=ip, desc=f"{LABEL[prev]} -> {LABEL[st]}", **extra)
@@ -987,7 +1121,8 @@ class Central:
                             "health": ws.health if ws.connected else None, "blocked": ws.blocked,
                             "detail": ws.detail(), "registered": ws.registered, "ip": ws.ip,
                             "authenticated": bool(ws.key), "revoked": ws.revoked,
-                            "key_fp": key_fingerprint(ws.key),
+                            "key_fp": key_fingerprint(ws.key), "key_tampered": ws.orig_key is not None,
+                            "token_expired": ws.token_expired,
                             "token_exp": ws.reg_token_exp or ws.token_exp,
                             "crypto_error": ws.crypto_error, "weather_alert": ws.weather_alert,
                             "weather": self.weather.get(ws.id)})
@@ -1050,7 +1185,7 @@ class Central:
         if not rows:
             lines.append("  (no hay WS registradas: dalas de alta en WM_Registry desde WM_WS_M)")
         lines.append(color("  Órdenes desde el Front o aquí: regar <WS> <s> · bloquear <WS|ALL> · "
-                           "activar <WS|ALL> · revocar <WS>", "gray"))
+                           "activar <WS|ALL> · revocar <WS> · clave <WS> (alterar/restaurar)", "gray"))
         return "\n".join(lines)
 
     # ------------------------------------------------------------------ órdenes por teclado (si hay terminal)
@@ -1058,7 +1193,7 @@ class Central:
         if not sys.stdin or not sys.stdin.isatty():
             return
         names = {"regar": "start", "bloquear": "block", "activar": "activate", "revocar": "revoke",
-                 "restaurar": "revoke"}
+                 "restaurar": "revoke", "clave": "tamper"}
         while True:
             try:
                 parts = input().strip().split()
@@ -1068,12 +1203,11 @@ class Central:
                 dur = parts[2] if len(parts) > 2 and parts[2].isdigit() else 30
                 self.order(names[parts[0].lower()], parts[1], dur, "CENTRAL (consola)", "local")
             elif parts:
-                say("Órdenes: regar <WS> <s> · bloquear <WS|ALL> · activar <WS|ALL> · revocar <WS>", "gray")
+                say("Órdenes: regar <WS> <s> · bloquear <WS|ALL> · activar <WS|ALL> · revocar <WS> · "
+                    "clave <WS> (alterar/restaurar la clave solo en la Central)", "gray")
 
 
 def main():
-    # Datos persistentes (BD, auditoría y certificado) en el volumen de Railway si lo hay:
-    # Railway define RAILWAY_VOLUME_MOUNT_PATH al montar un volumen. WM_DATA_DIR permite indicarlo a mano.
     data = env("WM_DATA_DIR", env("RAILWAY_VOLUME_MOUNT_PATH", "."))
     ap = argparse.ArgumentParser(description="WM_Central - Central de WaterManagement")
     ap.add_argument("--port", type=int, default=int(env("WM_PORT", 5050)), help="puerto de sockets TLS para los WM_WS_M")
@@ -1085,12 +1219,15 @@ def main():
     ap.add_argument("--cert", default=env("CENTRAL_CERT", os.path.join(data, "certs", "central_cert.pem")), help="certificado TLS")
     ap.add_argument("--key", default=env("CENTRAL_KEY", os.path.join(data, "certs", "central_key.pem")), help="clave privada TLS")
     ap.add_argument("--audit", default=env("WM_AUDIT", os.path.join(data, "audit.log")), help="fichero del log de auditoría")
+    ap.add_argument("--keys", default=env("WM_KEYS_FILE", os.path.join(data, "claves_ws.json")),
+                    help="fichero con las claves simétricas de las WS (editable en caliente)")
     args = ap.parse_args()
 
     print(color("=" * 64, "cyan"))
     print(color("  WM_Central · WaterManagement", "bold"))
     print(color("=" * 64, "cyan"), flush=True)
     os.makedirs(os.path.dirname(os.path.abspath(args.db)), exist_ok=True)
+    say(f"Fichero de claves de las WS: {os.path.abspath(args.keys)} (si se edita, se aplica en caliente)", "cyan")
     say(f"Datos persistentes: BD {os.path.abspath(args.db)} · auditoría {os.path.abspath(args.audit)} · "
         f"certificado {os.path.abspath(args.cert)}", "cyan")
     c = Central(args)

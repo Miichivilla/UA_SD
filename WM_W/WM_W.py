@@ -3,12 +3,6 @@ Cada 4 segundos consulta en OpenWeather (Current weather data) el clima de la ci
 lo notifica a WM_Central a través de API_Central:
   - temperatura < 0 ºC o lluvia  -> alerta  (la Central para la WS)
   - clima favorable             -> cancelación de la alerta (la WS se restaura)
-
-Configuración (sin tocar el código, se puede cambiar en caliente):
-  - wm_w_config.json : {"openweather_api_key": "...", "api_central": "http://..."}  (o menú / variables de entorno)
-  - ciudades.txt     : una línea por WS  "WS01=Alicante"  (o desde el menú). Se relee si cambia.
-    Las WS que no estén en el fichero usan la localización con la que se registraron (la da API_Central).
-    Para probar sin depender del tiempo real se admite  "WS01=SIM:-3"  o  "WS01=SIM:12:lluvia".
 """
 import argparse
 import json
@@ -41,6 +35,10 @@ class WeatherOffice:
         self.ip = args.ip or local_ip()
         self.api_ok = None
         self.svc = (None, "")
+        # OpenWeather consume llamadas de la cuenta: las consultas se pueden PAUSAR desde el menú [6]
+        self.paused = threading.Event()
+        if args.paused:
+            self.paused.set()
         self.load_config()
         self.load_cities()
 
@@ -181,21 +179,35 @@ class WeatherOffice:
             targets = dict(self.auto)
             targets.update(self.cities)              # lo indicado a mano tiene prioridad
         svc_ok, svc_msg = True, ""
+        paused = self.paused.is_set()
+        cache = {}                                   # una sola consulta por ciudad en cada ciclo
         for ws, city in sorted(targets.items()):
+            if paused and not city.upper().startswith("SIM:"):
+                continue                             # en pausa solo se evalúan las ciudades simuladas (gratis)
             info = {"city": city, "temp": None, "desc": "", "alert": None, "reason": "", "error": ""}
-            try:
-                info.update(self.query(city))
-            except HttpUnavailable as e:
-                svc_ok, svc_msg = False, f"Imposible acceder al clima. Conexión con OpenWeather no disponible ({e})"
-                break
-            except PermissionError as e:
-                svc_ok, svc_msg = False, str(e)
-                break
-            except (ValueError, KeyError, TypeError) as e:
-                info["error"] = str(e)
+            ck = city.strip().lower()
+            res = cache.get(ck)
+            if res is None:
+                try:
+                    res = self.query(city)
+                except HttpUnavailable as e:
+                    svc_ok, svc_msg = False, f"Imposible acceder al clima. Conexión con OpenWeather no disponible ({e})"
+                    break
+                except PermissionError as e:
+                    svc_ok, svc_msg = False, str(e)
+                    break
+                except (ValueError, KeyError, TypeError) as e:
+                    res = {"error": str(e)}
+                cache[ck] = res
+            info.update(res)
             self.report(ws, info)
+        if paused and svc_ok:
+            svc_msg = "Consultas a OpenWeather EN PAUSA (se mantienen las últimas alertas)"
         if (svc_ok, svc_msg) != self.svc:
-            say("Conexión con OpenWeather disponible" if svc_ok else svc_msg, "green" if svc_ok else "red")
+            if paused and svc_ok:
+                say(svc_msg, "yellow")
+            else:
+                say("Conexión con OpenWeather disponible" if svc_ok else svc_msg, "green" if svc_ok else "red")
             self.svc = (svc_ok, svc_msg)
         self.api("PUT", "/api/weather", {"ok": svc_ok, "msg": svc_msg})
         for ws in list(self.sent - set(targets)):    # WS que ya no tienen localización: se cancela su alerta
@@ -243,6 +255,8 @@ class WeatherOffice:
             temp = f"{r['temp']:.1f}ºC" if r.get("temp") is not None else "-"
             st = r.get("error") or (f"ALERTA: {r['reason']}" if r.get("alert") else (r.get("desc") or "-"))
             print(color(f"  {ws:<12}{city[:21]:<22}{origin:<10}{temp:>8}  {st}", "red" if r.get("alert") else None))
+        if self.paused.is_set():
+            print(color("  Consultas a OpenWeather EN PAUSA (opción [6] para reanudarlas)", "yellow"))
         print(f"  OpenWeather: {'OK' if self.svc[0] else (self.svc[1] or '...')} · API_Central: "
               f"{self.cfg['api_central']} ({'OK' if self.api_ok else 'sin conexión'})")
 
@@ -252,7 +266,9 @@ class WeatherOffice:
                 time.sleep(3600)
         while True:
             print(color("\n  [1]Ver WS y clima  [2]Asignar/cambiar ciudad de una WS  [3]Quitar ciudad manual"
-                        "  [4]API key OpenWeather  [5]URL API_Central  [0]Salir", "cyan"), flush=True)
+                        "  [4]API key OpenWeather  [5]URL API_Central  [6]"
+                        + ("Reanudar" if self.paused.is_set() else "Pausar") + " consultas  [0]Salir", "cyan"),
+                  flush=True)
             try:
                 op = input("  Opción: ").strip()
             except EOFError:
@@ -287,6 +303,14 @@ class WeatherOffice:
                     self.api_ok = None
                     self.save_config()
                     say(f"API_Central → {self.cfg['api_central']}", "cyan")
+            elif op == "6":
+                if self.paused.is_set():
+                    self.paused.clear()
+                    say(f"Consultas a OpenWeather REANUDADAS (cada {self.args.interval:g} s)", "green")
+                else:
+                    self.paused.set()
+                    say("Consultas a OpenWeather EN PAUSA: no se gastan llamadas del API key "
+                        "(las ciudades SIM: se siguen evaluando)", "yellow")
             elif op == "0":
                 return
 
@@ -300,6 +324,8 @@ def main():
     ap.add_argument("--interval", type=float, default=float(env("WM_W_INTERVAL", 4)))
     ap.add_argument("--openweather", default=env("OPENWEATHER_URL", "https://api.openweathermap.org/data/2.5/weather"))
     ap.add_argument("--ip", default=env("WM_W_IP"), help="IP a mostrar en la auditoría")
+    ap.add_argument("--paused", action="store_true", default=env("WM_W_PAUSED", "0") == "1",
+                    help="arrancar con las consultas a OpenWeather en pausa (se reanudan con la opción [6])")
     args = ap.parse_args()
     print(color("=" * 64, "cyan"))
     print(color("  WM_W · Weather Control Office", "bold"))

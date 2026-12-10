@@ -51,6 +51,11 @@ class Monitor:
         self.revoked = False
         self.reauth = threading.Event()  # opción [3] del menú: autenticarse de nuevo
         self.drop = threading.Event()    # cerrar la conexión con Central (tras una baja)
+        # alta [1] y autenticación [3] son procesos INDEPENDIENTES: solo se conecta con Central tras pulsar [3]
+        # (o en modo --auto). Una vez autenticada, si Central cae, se reconecta sola con el mismo token.
+        self.auth_enabled = threading.Event()
+        self.kicked = False              # Central cerró la conexión (claves revocadas / token caducado)
+        self.unregistered = False        # baja voluntaria: el modo --auto no vuelve a darla de alta
         if self.creds and not self.location:
             self.location = self.creds.get("location", "")
 
@@ -106,10 +111,13 @@ class Monitor:
             return False
         if code in (200, 201):
             self.store_registry_creds(d)
+            self.unregistered = False
             self.say(f"ALTA en WM_Registry correcta por canal seguro HTTPS ({'nueva' if code == 201 else 'actualizada'}"
                      f", {self.location}). Token recibido, caduca a las {hhmmss(d.get('token_expires'))}", "green")
-            self.wait_reason = "pendiente de autenticación con WM_Central"
-            self.reauth.set()
+            if not self.args.auto:
+                self.say("Use la opción [3] del menú para autenticarse en WM_Central con el token recibido", "cyan")
+            if not self.authenticated:
+                self.wait_reason = "pendiente de autenticación con WM_Central"
             return True
         self.say(f"WM_Registry rechazó el alta (HTTP {code}): {d.get('error', d)}", "red")
         return False
@@ -125,55 +133,45 @@ class Monitor:
             return
         self.clear_creds()
         self.key = None
+        self.unregistered = True
+        self.auth_enabled.clear()
         self.wait_reason = "WS dada de baja en WM_Registry"
         self.drop.set()
         self.say("BAJA en WM_Registry realizada. La WS deja de prestar servicio", "orange")
 
-    def renew_token(self):
-        """Token caducado: se pide otro a WM_Registry (la WS sigue dada de alta)."""
-        try:
-            code, d = self.registry("POST", f"/api/ws/{self.ws_id}/token")
-        except HttpUnavailable as e:
-            raise AuthDenied("REGISTRY_DOWN", f"WM_Registry no responde: {e}")
-        if code == 200:
-            self.store_registry_creds(d)
-            self.say(f"Token renovado en WM_Registry (caduca a las {hhmmss(d.get('token_expires'))})", "cyan")
-            return
-        if code == 404:
-            self.clear_creds()
-            raise AuthDenied("NOT_REGISTERED", "WS no registrada en WM_Registry")
-        raise AuthDenied("REGISTRY_ERROR", f"WM_Registry respondió HTTP {code}: {d.get('error', '')}")
-
     # ------------------------------------------------------------------ autenticación con Central
     def authenticate(self, conn):
-        """AUTH#id#token por el socket seguro. Si es correcta, Central devuelve la clave simétrica."""
-        retried = False
-        while True:
-            if not self.creds:
-                raise AuthDenied("NOT_REGISTERED", "WS no registrada en WM_Registry")
-            if (self.creds.get("expires") or 0) < time.time() + 2:
-                self.say("El token de WM_Registry ha caducado: renovándolo...", "yellow")
-                self.renew_token()
-            r = split_msg(conn.request(f"AUTH#{self.ws_id}#{self.creds['token']}#{self.ip}", timeout=12))
-            if r[0] == "OK":
-                self.location = r[2] if len(r) > 2 and r[2] else self.location
-                self.blocked = len(r) > 3 and r[3] == "1"
-                self.weather = len(r) > 4 and r[4] == "1"
-                self.key = r[5] if len(r) > 5 and r[5] else None
-                self.revoked = False
-                self.authenticated = True
-                self.wait_reason = None
-                self.say(f"Autenticada en WM_Central por socket seguro TLS · ubicación {self.location} · "
-                         f"clave de cifrado simétrico recibida (huella {key_fingerprint(self.key)})", "green")
-                return
-            code = r[1] if len(r) > 1 else "DENIED"
-            reason = r[2] if len(r) > 2 else code
-            if code in ("TOKEN_EXPIRED", "TOKEN_INVALID") and not retried:
-                self.say(f"WM_Central rechaza el token ({reason}): se pide uno nuevo a WM_Registry", "yellow")
-                self.renew_token()
-                retried = True
-                continue
-            raise AuthDenied(code, reason)
+        """AUTH#id#token por el socket seguro. Si es correcta, Central devuelve la clave simétrica.
+        El token NO se renueva automáticamente: si ha caducado, la WS empieza desde cero ([1] y [3])."""
+        if not self.creds:
+            raise AuthDenied("NOT_REGISTERED", "WS no registrada en WM_Registry")
+        if (self.creds.get("expires") or 0) < time.time() + 2:
+            raise AuthDenied("TOKEN_EXPIRED", "token de WM_Registry caducado")
+        r = split_msg(conn.request(f"AUTH#{self.ws_id}#{self.creds['token']}#{self.ip}", timeout=12))
+        if r[0] == "OK":
+            self.location = r[2] if len(r) > 2 and r[2] else self.location
+            self.blocked = len(r) > 3 and r[3] == "1"
+            self.weather = len(r) > 4 and r[4] == "1"
+            self.key = r[5] if len(r) > 5 and r[5] else None
+            self.revoked = False
+            self.authenticated = True
+            self.wait_reason = None
+            self.say(f"Autenticada en WM_Central por socket seguro TLS · ubicación {self.location} · "
+                     f"clave de cifrado simétrico recibida (huella {key_fingerprint(self.key)}) · "
+                     f"token válido hasta las {hhmmss(self.creds.get('expires'))}", "green")
+            return
+        code = r[1] if len(r) > 1 else "DENIED"
+        reason = r[2] if len(r) > 2 else code
+        raise AuthDenied(code, reason)
+
+    def start_from_zero(self, reason):
+        """Token caducado o no válido: se borran las credenciales; hay que repetir el alta [1] y la autenticación [3]."""
+        self.clear_creds()
+        self.key = None
+        self.auth_enabled.clear()
+        self.wait_reason = f"{reason}: la WS debe registrarse y autenticarse de nuevo"
+        self.say(f"*** {reason}: la WS EMPIEZA DESDE CERO. Use la opción [1] para registrarse y la [3] para "
+                 f"autenticarse ***", "orange")
 
     def probe_unregistered(self):
         """Opción [3] sin credenciales: la WS intenta autenticarse igualmente (token vacío) para que
@@ -209,7 +207,17 @@ class Monitor:
                     warned = "nocreds"
                 self.wait_reason = self.wait_reason if self.wait_reason else "WS no registrada en WM_Registry"
                 self.central_connected = False
+                self.auth_enabled.clear()
                 self.reauth.wait(2)
+                continue
+            if not (self.auth_enabled.is_set() or self.args.auto):
+                # registrada pero sin pulsar [3]: la autenticación es un proceso independiente del alta
+                if warned != "noauth":
+                    self.say("WS registrada en WM_Registry: use la opción [3] del menú para autenticarse "
+                             "en WM_Central", "yellow")
+                    warned = "noauth"
+                self.central_connected = False
+                self.auth_enabled.wait(1)
                 continue
             if self.revoked and not self.reauth.is_set():
                 self.central_connected = False
@@ -217,6 +225,7 @@ class Monitor:
                 continue
             central_conn = None
             self.drop.clear()
+            self.kicked = False
             try:
                 central_conn = connect(self.central_host, self.central_port, timeout=5, ssl_ctx=self.central_ctx)
                 self.reauth.clear()
@@ -234,11 +243,27 @@ class Monitor:
                     response = split_msg(central_conn.request(f"STATUS#{self.ws_id}#{status}#{reason}",
                                                               timeout=5))
                     if response[0] == "REVOKED":
-                        if not self.revoked:
-                            self.revoked, self.key = True, None
-                            self.say("*** WM_Central ha REVOCADO las claves de esta WS: queda FUERA DE SERVICIO. "
-                                     "Use la opción [3] del menú para autenticarse de nuevo ***", "orange")
-                    elif response[0] == "ACK" and len(response) > 1:
+                        # Central borra la clave y CIERRA la conexión: hay que autenticarse de nuevo con [3]
+                        self.revoked, self.key = True, None
+                        self.kicked, self.central_connected = True, False
+                        self.say("*** WM_Central ha REVOCADO las claves de esta WS y ha cerrado la conexión: queda "
+                                 "FUERA DE SERVICIO. Use la opción [3] del menú para autenticarse de nuevo ***",
+                                 "orange")
+                        break
+                    if response[0] == "EXPIRED":
+                        # el token ha caducado: Central borra la clave y CIERRA la conexión
+                        self.kicked, self.central_connected = True, False
+                        if (self.creds or {}).get("expires", 0) > time.time() + 2:
+                            # ya se pidió un token nuevo con [1]: basta con autenticarse otra vez con [3]
+                            self.key = None
+                            self.auth_enabled.clear()
+                            self.wait_reason = "token caducado: pendiente de autenticación con WM_Central"
+                            self.say("*** Token caducado: WM_Central ha cerrado la conexión. Ya hay un token nuevo "
+                                     "de WM_Registry: use la opción [3] para autenticarse ***", "orange")
+                        else:
+                            self.start_from_zero("Token de WM_Registry caducado")
+                        break
+                    if response[0] == "ACK" and len(response) > 1:
                         is_blocked = response[1] == "1"
                         if is_blocked != self.blocked:
                             self.say("WM_Central: WS BLOQUEADA (Out of Service)" if is_blocked else
@@ -251,14 +276,18 @@ class Monitor:
                                      "orange" if weather else "green")
                         self.weather = weather
                     time.sleep(1)
-                try:
-                    central_conn.send("FIN", timeout=2)
-                except (ConnectionClosed, ProtocolError, OSError):
-                    pass
+                if not self.kicked:          # si la ha cerrado Central no hace falta despedirse
+                    try:
+                        central_conn.send("FIN", timeout=2)
+                    except (ConnectionClosed, ProtocolError, OSError):
+                        pass
             except AuthDenied as e:
                 self.central_connected = False
                 self.wait_reason = e.reason
-                if e.code == "NOT_REGISTERED":
+                if e.code in ("TOKEN_EXPIRED", "TOKEN_INVALID"):
+                    self.start_from_zero("Token caducado" if e.code == "TOKEN_EXPIRED" else
+                                         f"Token no válido ({e.reason})")
+                elif e.code == "NOT_REGISTERED":
                     self.clear_creds()
                     self.say(f"WM_Central ha DENEGADO la autenticación: {e.reason}. "
                              f"Use la opción [1] del menú para darse de alta", "red")
@@ -316,7 +345,8 @@ class Monitor:
             # 2) comprobación de salud cada segundo (lleva también la clave simétrica vigente al engine)
             while True:
                 blocked_flag = "-" if self.blocked is None else ("1" if self.blocked else "0")
-                response = engine_conn.request(f"PING#{1 if self.central_connected else 0}#{blocked_flag}#"
+                central_flag = 1 if (self.central_connected or self.kicked) else 0
+                response = engine_conn.request(f"PING#{central_flag}#{blocked_flag}#"
                                                f"{1 if self.weather else 0}#{self.key or '-'}", timeout=3)
                 if response == "KO":
                     self.set_engine_status("KO", "el engine reporta KO (fuga/avería)")
@@ -348,16 +378,18 @@ class Monitor:
         print(color(f"  WS {self.ws_id} · ubicación: {self.location or '-'}", "bold"))
         print(f"  WM_Registry : {'registrada' if c else 'NO registrada'}"
               + (f" · token caduca {hhmmss(c.get('expires'))}" if c else ""))
+        if c and not self.central_connected and not (self.auth_enabled.is_set() or self.args.auto):
+            print("  Autenticación: pendiente (opción [3])")
         print(f"  WM_Central  : {'conectada' if self.central_connected else 'sin conexión'}"
               f" · {'CLAVES REVOCADAS' if self.revoked else ('clave ' + key_fingerprint(self.key) if self.key else 'sin clave')}")
         print(f"  Situación   : bloqueada={self.blocked} · alerta climática={self.weather} · "
               f"engine={self.engine_status} {self.engine_msg}")
 
     def auto_register(self):
-        """Modo sin menú (--auto): se da de alta en WM_Registry en cuanto responda."""
-        while not self.creds:
-            if self.do_register():
-                return
+        """Modo sin menú (--auto): se da de alta en WM_Registry en cuanto responda (y de nuevo si caduca el token)."""
+        while True:
+            if not self.creds and not self.unregistered:
+                self.do_register()
             time.sleep(5)
 
     def menu_loop(self):
@@ -383,7 +415,8 @@ class Monitor:
                              "yellow")
                     self.probe_unregistered()
                 else:
-                    self.say("Solicitando nueva autenticación a WM_Central...", "cyan")
+                    self.say("Solicitando autenticación a WM_Central...", "cyan")
+                    self.auth_enabled.set()
                     self.reauth.set()
             elif op == "4":
                 self.show_status()
@@ -408,7 +441,7 @@ def main():
                         help="IP del PC de la WS para la auditoría (por defecto, la local)")
     parser.add_argument("--data-dir", default=env("WM_DATA_DIR", "./data"), help="carpeta de las credenciales")
     parser.add_argument("--auto", action="store_true", default=env("WS_AUTO", "0") == "1",
-                        help="darse de alta automáticamente (sin usar el menú)")
+                        help="darse de alta y autenticarse automáticamente (sin usar el menú)")
     args = parser.parse_args()
 
     print(color("=" * 64, "cyan"))
@@ -418,7 +451,7 @@ def main():
     monitor = Monitor(args)
     threading.Thread(target=monitor.engine_socket_server, daemon=True).start()
     threading.Thread(target=monitor.central_connection_loop, daemon=True).start()
-    if args.auto and not monitor.creds:
+    if args.auto:
         threading.Thread(target=monitor.auto_register, daemon=True).start()
     try:
         monitor.menu_loop()
