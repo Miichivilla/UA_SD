@@ -209,8 +209,8 @@ function updateCard(c, w, st = {}) {
     c.weather.className = "weather warn";
   } else {
     c.weather.textContent = st.wm_w
-      ? "☁ Sin datos de clima: asigna una ciudad a esta WS en WM_W (opción 2 o ciudades.txt)"
-      : "☁ Clima no disponible: WM_W no está informando a API_Central";
+      ? "☁ Sin datos de clima: asigna una ciudad a esta WS en WM_W"
+      : "☁ Clima no disponible: WM_W no responde";
     c.weather.className = "weather muted";
   }
 }
