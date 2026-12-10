@@ -47,11 +47,9 @@ def owned_consumer(bus, topics, group):
 AVAILABLE, WATERING, LEAK, OUT, DISCONNECTED = "AVAILABLE", "WATERING", "LEAK", "OUT_OF_SERVICE", "DISCONNECTED"
 LABEL = {AVAILABLE: "Available", WATERING: "Watering", LEAK: "Leak", OUT: "Out of Service",
          DISCONNECTED: "Disconnected"}
-# Fondo de color para el panel de terminal
 BG = {AVAILABLE: "\033[42;30m", WATERING: "\033[42;30;5m", LEAK: "\033[41;97m",
       OUT: "\033[48;5;208;30m", DISCONNECTED: "\033[100;97m"}
 
-# Últimos eventos y registros de auditoría (los publica la Central para API_Central / Front)
 EVENTS = deque(maxlen=200)
 AUDIT = deque(maxlen=200)
 
@@ -85,7 +83,6 @@ class DB:
                             id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, who TEXT, ip TEXT,
                             action TEXT, description TEXT, params TEXT)""")
             c.commit()
-        # columnas nuevas de la Release 2 (se añaden si la BD viene de la Release 1)
         self.add_columns("ws", [("key", "TEXT"), ("revoked", "INTEGER DEFAULT 0"), ("token_sha", "TEXT"),
                                 ("token_exp", "REAL"), ("weather_alert", "INTEGER DEFAULT 0"), ("ip", "TEXT")])
         self.add_columns("operators", [("ip", "TEXT"), ("last", "REAL")])
@@ -165,7 +162,6 @@ class WS:
 
     def state(self):
         if not self.connected:
-            # si la conexión la ha cerrado la Central (revocación / token caducado) la WS está FUERA DE SERVICIO
             return OUT if self.closed_by_central else DISCONNECTED
         if self.health == "KO":
             return LEAK
@@ -237,7 +233,6 @@ class Central:
         for ws_id, total in self.db.q("SELECT ws, SUM(volume) FROM waterings GROUP BY ws"):
             if ws_id in self.ws:
                 self.ws[ws_id].total = total or 0.0
-        # riegos que estaban en curso cuando la Central se paró: siguen en la WS
         for req_id, ws_id, op, dur, _ in self.db.q("SELECT * FROM sessions"):
             if ws_id in self.ws:
                 self.ws[ws_id].session = {"req_id": req_id, "op": op, "duration": dur,
@@ -348,8 +343,6 @@ class Central:
         threading.Thread(target=self.consume, args=(T_CTL, None), daemon=True).start()
 
     def consume(self, topic, group):
-        # Consumidor con grupo: si la Central cae, al volver procesa lo que llegó mientras tanto.
-        # Las órdenes de API_Central (T_CTL) solo interesan las nuevas: consumidor "tail".
         c = owned_consumer(self.bus, [topic], group) if group else self.bus.tail_consumer([topic])
         while True:
             try:
@@ -454,11 +447,11 @@ class Central:
             if not ws:
                 return
             ws.last_hb = time.time()
-            if "req" in m:                       # engines que informan de su riego en el latido
+            if "req" in m:                       
                 ghost = self.check_ghost(ws, m.get("req"), bool(m.get("paused")))
         if ghost:
             self.close_ghost(ws_id)
-        self.cmd(ws_id, "HB_ACK", sync=False, quiet=True)       # el engine comprueba que entiende a la Central
+        self.cmd(ws_id, "HB_ACK", sync=False, quiet=True)       
 
     def check_ghost(self, ws, req, paused):
         """Compara el riego que la Central cree en curso con el que la WS dice tener en su latido.
@@ -469,7 +462,7 @@ class Central:
             return False
         if req == s["req_id"]:
             ws.ghost_since = None
-            if paused != bool(s.get("paused")):  # p. ej. la Central se reinició con el riego parado
+            if paused != bool(s.get("paused")):  
                 s["paused"] = paused
                 if paused:
                     s["flow"] = 0.0
@@ -581,7 +574,6 @@ class Central:
             s = ws.session
             s.update(flow=m.get("flow", 0.0), volume=m.get("volume", 0.0), elapsed=m.get("elapsed", 0))
             op = s["op"]
-        # solo al panel web (en la terminal ya se ve en la tabla, que se repinta cada segundo)
         add_event(f"[{op}] Regando en {ws_id}: {s['flow']:.1f} L/min | {s['volume']:.2f} L acumulados | "
                   f"{s['elapsed']}/{s['duration']} s")
         self.notify_fo(op, req_id, "TELEMETRY", "", ws=ws_id, flow=s["flow"], volume=s["volume"],
@@ -597,7 +589,7 @@ class Central:
                 ws.session = None
             self.interrupted.pop(req_id, None)
             if self.db.q("SELECT 1 FROM waterings WHERE req_id=?", (req_id,)):
-                return                                             # duplicado: ya contabilizado
+                return                                            
             self.db.q("DELETE FROM sessions WHERE req_id=?", (req_id,))
             self.db.q("INSERT INTO waterings VALUES (?,?,?,?,?,?,?)", (req_id, ws_id, op, vol, dur, reason, time.time()))
             if ws:
@@ -611,7 +603,7 @@ class Central:
         self.notify_fo(op, req_id, "END", f"Resumen final: {vol:.2f} L en {dur} s (motivo: {reason})",
                        ws=ws_id, volume=vol, duration=dur, reason=reason)
 
-    # ------------------------------------------------------------------ parar / reanudar / finalizar desde el FO
+    # -----------------------------parar / reanudar / finalizar desde el FO
     def on_control(self, m):
         """El operario pide parar (PAUSE), reanudar (RESUME) o finalizar (STOP) uno de SUS riegos."""
         t, req_id, op, ws_id, ip = m.get("t"), m.get("req_id"), m.get("op"), m.get("ws"), m.get("ip")
@@ -638,7 +630,7 @@ class Central:
             return
         say(f"{op} pide {txt} el riego {req_id} en {ws_id}: enviando {t} a la WS", "yellow")
         if t == "STOP":
-            self.cmd(ws_id, "STOP", req_id=req_id, reason="FO")     # el END llegará como siempre
+            self.cmd(ws_id, "STOP", req_id=req_id, reason="FO")     
         elif not self.cmd(ws_id, t, req_id=req_id):
             self.notify_fo(op, req_id, "CTRL_ERR", f"No se puede {txt} el riego: no se pudo contactar con la WS",
                            ws=ws_id)
@@ -653,7 +645,7 @@ class Central:
             s = ws.session
             s["paused"] = t == "PAUSED"
             if t == "PAUSED":
-                s["flow"] = 0.0                      # válvula cerrada: no hay caudal
+                s["flow"] = 0.0                      
             op = s["op"]
         if t == "PAUSED":
             say(f"Riego {req_id} en {ws_id} PARADO por {op}: {s['volume']:.2f} L en {s['elapsed']}/{s['duration']} s",
@@ -685,7 +677,6 @@ class Central:
                        f"El resumen final llegará cuando la WS se recupere.", ws=ws.id)
         self.cmd(ws.id, "STOP", quiet=True, req_id=s["req_id"], reason="FUGA" if "fuga" in why.lower() else "CENTRAL")
 
-    # ------------------------------------------------------------------ órdenes de la Central (punto 11 + R2)
     def order(self, action, target, duration=30, who="CENTRAL", ip=None):
         with self.lock:
             targets = list(self.ws) if str(target).upper() == "ALL" else [target]
@@ -914,7 +905,6 @@ class Central:
         say(f"Servidor de sockets SEGUROS (TLS) escuchando en el puerto {self.args.port}", "green")
         while True:
             conn, addr = srv.accept()
-            # servidor CONCURRENTE: un hilo por monitor
             threading.Thread(target=self.handle_monitor, args=(conn, addr, ctx), daemon=True).start()
 
     def handle_monitor(self, raw, addr, ctx):
@@ -938,7 +928,6 @@ class Central:
                 code = m[0]
                 if code == "AUTH" and len(m) >= 2:
                     rid, tok = m[1], (m[2] if len(m) > 2 else "")
-                    # la WS informa de la IP de su PC (por el proxy TCP de Railway solo se ve la del proxy)
                     ip = valid_ip(m[3]) if len(m) > 3 else None
                     ip = ip or addr[0]
                     if ws_id and rid != ws_id:
@@ -952,13 +941,11 @@ class Central:
                     self.on_health(ws_id, token, m[2], m[3] if len(m) > 3 else "")
                     ws = self.ws[ws_id]
                     if ws.token_expired:
-                        # se avisa al monitor y se CIERRA la conexión: debe registrarse y autenticarse de nuevo
                         ws.closed_by_central = True
                         why = "conexión cerrada por WM_Central (token caducado)"
                         fc.send("EXPIRED#Token de WM_Registry caducado: registre y autentique de nuevo la WS")
                         return
                     if ws.revoked or not ws.key:
-                        # se avisa al monitor y se CIERRA la conexión: debe volver a autenticarse desde su menú
                         ws.closed_by_central = True
                         why = "conexión cerrada por WM_Central (claves revocadas)"
                         fc.send("REVOKED#Claves revocadas por WM_Central")
@@ -1062,7 +1049,6 @@ class Central:
                 for ws in list(self.ws.values()):
                     if ws.connected and now - ws.last_seen > HEARTBEAT_TIMEOUT:
                         self.set_disconnected(ws.id, ws.conn_token, "sin latidos del monitor")
-                # tokens caducados de las WS conectadas: la WS empieza desde cero
                 tok_expired = [ws.id for ws in self.ws.values()
                                if ws.connected and ws.key and not ws.token_expired
                                and ws.token_exp and ws.token_exp < now]
@@ -1090,7 +1076,6 @@ class Central:
                 self.wmw_up = False
                 say("WM_W no disponible: sin informes meteorológicos (se mantienen las últimas alertas)", "red")
                 self.audit("ERROR_WM_W", who="WM_W", ip=self.wmw_ip, desc="WM_W no envía informes")
-            # latido para FO (saben que la Central vive) + lista de WS; foto completa para API_Central
             if self.bus:
                 try:
                     self.bus.send(T_STATUS, {"t": "STATUS", "ws": self.snapshot()})
@@ -1188,7 +1173,7 @@ class Central:
                            "activar <WS|ALL> · revocar <WS> · clave <WS> (alterar/restaurar)", "gray"))
         return "\n".join(lines)
 
-    # ------------------------------------------------------------------ órdenes por teclado (si hay terminal)
+    # ------------------------------------------------------------------ órdenes por teclado 
     def console(self):
         if not sys.stdin or not sys.stdin.isatty():
             return

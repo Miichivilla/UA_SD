@@ -27,42 +27,37 @@ class Monitor:
         self.args = args
         self.central_host, self.central_port = parse_hostport(args.central)
         self.ws_id = args.id
-        # IP del PC de la WS para la auditoría. Dentro de Docker local_ip() da la IP del contenedor y,
-        # además, la Central y el Registry ven la IP del proxy de Railway: por eso la WS la comunica.
         self.ip = args.ip or local_ip()
         self.location = args.location or ""
         self.log_tag = f"{self.ws_id} MONITOR"
         self.lock = threading.Lock()
-        self.authenticated = False       # Central ha validado esta WS al menos una vez
-        self.wait_reason = "pendiente de autenticación con WM_Central"   # lo que se le dice al engine
+        self.authenticated = False      
+        self.wait_reason = "pendiente de autenticación con WM_Central"   
         self.central_connected = False
-        self.blocked = None              # lo que dice Central (None = desconocido)
-        self.weather = False             # alerta climática activa (según Central)
-        self.engine_connection = None    # conexión del engine activa
-        self.engine_status = "KO"        # OK / KO
+        self.blocked = None              
+        self.weather = False             
+        self.engine_connection = None    
+        self.engine_status = "KO"        
         self.engine_msg = "esperando al engine"
-        # --- Release 2: seguridad
-        self.central_ctx = client_ssl_context(args.central_ca)      # socket seguro con WM_Central
-        self.registry_ctx = client_ssl_context(args.registry_ca)    # HTTPS con WM_Registry
+        self.central_ctx = client_ssl_context(args.central_ca)      
+        self.registry_ctx = client_ssl_context(args.registry_ca)   
         os.makedirs(args.data_dir, exist_ok=True)
         self.creds_file = os.path.join(args.data_dir, f"creds_{self.ws_id}.json")
-        self.creds = self.load_creds()   # {"token", "expires", "location"} entregado por WM_Registry
+        self.creds = self.load_creds()   
         self.key = None                  # clave simétrica entregada por WM_Central (no se guarda en disco)
         self.revoked = False
         self.reauth = threading.Event()  # opción [3] del menú: autenticarse de nuevo
         self.drop = threading.Event()    # cerrar la conexión con Central (tras una baja)
-        # alta [1] y autenticación [3] son procesos INDEPENDIENTES: solo se conecta con Central tras pulsar [3]
-        # (o en modo --auto). Una vez autenticada, si Central cae, se reconecta sola con el mismo token.
         self.auth_enabled = threading.Event()
         self.kicked = False              # Central cerró la conexión (claves revocadas / token caducado)
-        self.unregistered = False        # baja voluntaria: el modo --auto no vuelve a darla de alta
+        self.unregistered = False        
         if self.creds and not self.location:
             self.location = self.creds.get("location", "")
 
     def say(self, msg, col=None):
         log(self.log_tag, msg, col)
 
-    # ------------------------------------------------------------------ credenciales (disco)
+    # ------------------------------credenciales (disco)
     def load_creds(self):
         try:
             with open(self.creds_file) as f:
@@ -88,7 +83,7 @@ class Monitor:
         except FileNotFoundError:
             pass
 
-    # ------------------------------------------------------------------ WM_Registry (API REST sobre HTTPS)
+    # --------------------------- WM_Registry (API REST sobre HTTPS)
     def registry(self, method, path, body=None):
         return http_json(method, self.args.registry.rstrip("/") + path, body,
                          headers={"X-API-Key": self.args.registry_key or ""}, timeout=6, ssl_ctx=self.registry_ctx)
@@ -139,7 +134,7 @@ class Monitor:
         self.drop.set()
         self.say("BAJA en WM_Registry realizada. La WS deja de prestar servicio", "orange")
 
-    # ------------------------------------------------------------------ autenticación con Central
+    # --------------------------------------autenticación con Central
     def authenticate(self, conn):
         """AUTH#id#token por el socket seguro. Si es correcta, Central devuelve la clave simétrica.
         El token NO se renueva automáticamente: si ha caducado, la WS empieza desde cero ([1] y [3])."""
@@ -197,7 +192,7 @@ class Monitor:
             self.say(f"WM_Central ha DENEGADO la autenticación ({code}): {reason}. "
                      f"Use la opción [1] del menú para darse de alta", "red")
 
-    # ------------------------------------------------------------------ enlace con Central
+    # --------------------------------------enlace con Central
     def central_connection_loop(self):
         warned = None
         while True:
@@ -211,7 +206,6 @@ class Monitor:
                 self.reauth.wait(2)
                 continue
             if not (self.auth_enabled.is_set() or self.args.auto):
-                # registrada pero sin pulsar [3]: la autenticación es un proceso independiente del alta
                 if warned != "noauth":
                     self.say("WS registrada en WM_Registry: use la opción [3] del menú para autenticarse "
                              "en WM_Central", "yellow")
@@ -221,7 +215,7 @@ class Monitor:
                 continue
             if self.revoked and not self.reauth.is_set():
                 self.central_connected = False
-                self.reauth.wait(1)        # solo se reautentica desde el menú
+                self.reauth.wait(1)      
                 continue
             central_conn = None
             self.drop.clear()
@@ -233,7 +227,6 @@ class Monitor:
                 self.central_connected = True
                 warned = None
 
-                # latido cada segundo con el estado de salud
                 while not self.drop.is_set():
                     if self.reauth.is_set():
                         self.reauth.clear()
@@ -243,7 +236,6 @@ class Monitor:
                     response = split_msg(central_conn.request(f"STATUS#{self.ws_id}#{status}#{reason}",
                                                               timeout=5))
                     if response[0] == "REVOKED":
-                        # Central borra la clave y CIERRA la conexión: hay que autenticarse de nuevo con [3]
                         self.revoked, self.key = True, None
                         self.kicked, self.central_connected = True, False
                         self.say("*** WM_Central ha REVOCADO las claves de esta WS y ha cerrado la conexión: queda "
@@ -251,10 +243,8 @@ class Monitor:
                                  "orange")
                         break
                     if response[0] == "EXPIRED":
-                        # el token ha caducado: Central borra la clave y CIERRA la conexión
                         self.kicked, self.central_connected = True, False
                         if (self.creds or {}).get("expires", 0) > time.time() + 2:
-                            # ya se pidió un token nuevo con [1]: basta con autenticarse otra vez con [3]
                             self.key = None
                             self.auth_enabled.clear()
                             self.wait_reason = "token caducado: pendiente de autenticación con WM_Central"
@@ -276,7 +266,7 @@ class Monitor:
                                      "orange" if weather else "green")
                         self.weather = weather
                     time.sleep(1)
-                if not self.kicked:          # si la ha cerrado Central no hace falta despedirse
+                if not self.kicked:         
                     try:
                         central_conn.send("FIN", timeout=2)
                     except (ConnectionClosed, ProtocolError, OSError):
@@ -306,7 +296,7 @@ class Monitor:
                 if central_conn:
                     central_conn.close()
 
-    # ------------------------------------------------------------------ servidor para el Engine
+    # -----------------------------------------servidor para el Engine
     def engine_socket_server(self):
         server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -372,7 +362,7 @@ class Monitor:
             else:
                 self.say(f"*** AVERÍA: {reason}. Se notifica la FUGA a WM_Central ***", "red")
 
-    # ------------------------------------------------------------------ menú (Release 2)
+    # ----------------------------- menú
     def show_status(self):
         c = self.creds or {}
         print(color(f"  WS {self.ws_id} · ubicación: {self.location or '-'}", "bold"))
@@ -425,7 +415,7 @@ class Monitor:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="WM_WS_M - Monitor de la Watering Station (Release 2)")
+    parser = argparse.ArgumentParser(description="WM_WS_M - Monitor de la Watering Station")
     parser.add_argument("--port", type=int, default=int(env("WM_MONITOR_PORT", 6000)),
                         help="puerto para el engine")
     parser.add_argument("--central", default=env("WM_CENTRAL"), required=env("WM_CENTRAL") is None,

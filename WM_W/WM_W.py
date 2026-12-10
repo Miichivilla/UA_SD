@@ -183,7 +183,7 @@ class WeatherOffice:
         cache = {}                                   # una sola consulta por ciudad en cada ciclo
         for ws, city in sorted(targets.items()):
             if paused and not city.upper().startswith("SIM:"):
-                continue                             # en pausa solo se evalúan las ciudades simuladas (gratis)
+                continue                           
             info = {"city": city, "temp": None, "desc": "", "alert": None, "reason": "", "error": ""}
             ck = city.strip().lower()
             res = cache.get(ck)
@@ -210,7 +210,7 @@ class WeatherOffice:
                 say("Conexión con OpenWeather disponible" if svc_ok else svc_msg, "green" if svc_ok else "red")
             self.svc = (svc_ok, svc_msg)
         self.api("PUT", "/api/weather", {"ok": svc_ok, "msg": svc_msg})
-        for ws in list(self.sent - set(targets)):    # WS que ya no tienen localización: se cancela su alerta
+        for ws in list(self.sent - set(targets)):    
             if self.api("DELETE", f"/api/weather/{ws}")[0] in (200, 202):
                 self.sent.discard(ws)
                 self.last.pop(ws, None)
