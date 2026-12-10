@@ -1,4 +1,4 @@
 # ID_WS,duracion_en_segundos
-WS3,10
-WS2,8
+WS03,10
+WS02,8
 WS1,6

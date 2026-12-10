@@ -1,7 +1,2 @@
-# WS=Ciudad (se relee automáticamente al guardarlo; también se cambia desde el menú de WM_W)
-# El ID debe ser EXACTAMENTE el de la WS (WS1 no es lo mismo que WS01).
-# Las WS que no aparezcan aquí usan la localización con la que se dieron de alta en WM_Registry,
-# que debe ser una ciudad que OpenWeather conozca (formato recomendado: Ciudad,ES).
-# Ejemplos: WS3=Oslo,NO   WS4=SIM:-3   WS5=SIM:12:lluvia  (SIM = simulación manual)
-WS1=Alicante,ES
-WS2=Madrid,ES
+# WS=Ciudad  (se relee automáticamente; SIM:<temp>[:lluvia] para simular)
+WS03=New York, EEUU
