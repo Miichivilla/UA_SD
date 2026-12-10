@@ -193,7 +193,7 @@ function updateCard(c, w, st = {}) {
       w.revoked || !w.authenticated ? "bad" : ""),
     secLine("Token", w.token_exp ? `${tokenOk ? "válido hasta" : "caducado"} ${hhmmss(w.token_exp)}` : "—",
       tokenOk ? "" : "warn"),
-    secLine("Clave", w.key_fp ? `huella ${w.key_fp}` : "—", w.crypto_error ? "bad" : ""),
+    secLine("Clave", w.key_fp ? `clave ${w.key_fp}` : "—", w.crypto_error ? "bad" : ""),
   );
   if (w.ip) c.sec.append(secLine("IP monitor", w.ip));
 
@@ -235,7 +235,7 @@ function renderCards(list, st = {}) {
   }
 }
 
-// ------------------------------------------------------------------ servicios, alertas y tablas
+// ------------------------ servicios, alertas y tablas
 function chip(name, ok, title) {
   const c = el("span", `chip ${ok === true ? "ok" : ok === false ? "bad" : "unk"}`);
   c.append(el("span", "dot"), document.createTextNode(` ${name}: ${ok === true ? "OK" : ok === false ? "caído" : "…"}`));
@@ -285,7 +285,7 @@ function renderEvents(list) {
   const prev = ul.scrollTop;
   const atTop = prev < 10;
   ul.innerHTML = "";
-  for (const ev of list.slice().reverse()) {          // el más reciente arriba
+  for (const ev of list.slice().reverse()) {         
     const li = el("li", ev.col || "");
     li.append(el("span", "ts", ev.ts), document.createTextNode(ev.msg));
     ul.append(li);
@@ -328,7 +328,7 @@ function renderAudit(list) {
 // ------------------------------------------------------------------ bucle de refresco
 const REFRESH_MS = 1000;
 const FETCH_TIMEOUT_MS = 4000;
-const MAX_FAILS = 3;          // fallos SEGUIDOS antes de mostrar "Sin conexión" (~3 s)
+const MAX_FAILS = 3;          
 
 async function getJSON(url) {
   const ctrl = new AbortController();
@@ -360,15 +360,13 @@ async function refresh() {
     renderWeather(state.weather || []);
     renderAudit(state.audit || []);
   } catch {
-    // Un fallo suelto (p. ej. un 502 momentáneo del proxy de Railway) no significa
-    // que API_Central esté caída: solo se avisa si falla varias veces seguidas.
     if (++fails >= MAX_FAILS) {
       document.body.classList.add("stale");
       renderServices({}, false);
       renderAlerts(last, false);
     }
   } finally {
-    setTimeout(refresh, REFRESH_MS);   // la siguiente petición no empieza hasta que acaba esta
+    setTimeout(refresh, REFRESH_MS);  
   }
 }
 
