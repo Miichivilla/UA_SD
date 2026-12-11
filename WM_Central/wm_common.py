@@ -6,6 +6,11 @@ import time
 import uuid
 from datetime import datetime
 from cryptography.fernet import Fernet, InvalidToken
+import hashlib
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 
 # 1. utilidades
 _COLORS = {
@@ -49,7 +54,11 @@ def split_msg(msg):
     """'CODIGO#campo1#campo2' -> ['CODIGO', 'campo1', 'campo2']"""
     return (msg or "").split("#")
 
-# ============================================================================ 2. sockets
+
+def sha256(text):
+    return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
+
+#sockets
 # Trama:  <STX> DATA <ETX> <LRC>     LRC = XOR byte a byte de DATA
 # El receptor responde con <ACK> si el LRC es correcto o <NACK> si no (el emisor reintenta).
 STX, ETX, ACK, NACK = b"\x02", b"\x03", b"\x06", b"\x15"
@@ -146,12 +155,75 @@ class FramedConn:
         except OSError:
             pass
 
-def connect(host, port, timeout=5):
+def connect(host, port, timeout=5, ssl_ctx = None):
     s = socket.create_connection((host, int(port)), timeout=timeout)
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+    if ssl_ctx is not None:
+        s = ssl_ctx.wrap_socket(s, server_hostname=host)
     return FramedConn(s, (host, port))
 
-# ============================================================================ 3. Kafka
+
+
+
+def ensure_cert(cert_path, key_path, common_name="WaterManagement"):
+    if os.path.exists(cert_path) and os.path.exists(key_path):
+        return
+    
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+    name = x509.Name([x509.NameAttribute(NameOID.COUNTRY_NAME, "ES"), x509.NameAttribute(NameOID.LOCALITY_NAME, "Alicante"),
+                      x509.NameAttribute(NameOID.ORGANIZATION_NAME, "UA - SD"), x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+
+    
+    now = datetime.now(timezone.utc)
+
+    cert = (x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=3650))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost"), x509.DNSName(common_name)]),critical=False)
+            .sign(key, hashes.SHA256()))
+
+    
+    os.makedirs(os.path.dirname(os.path.abspath(cert_path)), exist_ok=True)
+
+    with open(key_path, "wb") as f:
+        f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,serialization.NoEncryption()))
+    
+    with open(cert_path, "wb") as f:
+        f.write(cert.public_bytes(serialization.Encoding.PEM))
+    try:
+        os.chmod(key_path, 0o600)
+    except OSError:
+        pass
+
+def server_ssl_context(cert_path, key_path, common_name):
+
+    ensure_cert(cert_path, key_path, common_name)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(cert_path, key_path)
+    return ctx
+
+def client_ssl_context(cafile=None):
+    if cafile:
+        ctx = ssl.create_default_context(cafile=cafile)
+        ctx.check_hostname = False
+        return ctx
+    
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    
+    return ctx
+
+#Kafka
 T_REQ = "wm.requests"        # FO / WS (riego manual) -> Central : REQ; FO -> Central : PAUSE, RESUME, STOP
 T_CMD = "wm.ws.commands"     # Central -> Engine : START, STOP, PAUSE, RESUME, BLOCK, ACTIVATE, DENIED
 T_EVT = "wm.ws.events"       # Engine -> Central : START_ACK/NACK, TELEMETRY, PAUSED, RESUMED, END
