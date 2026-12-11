@@ -9,8 +9,13 @@ import time
 import tty
 
 # Las utilidades comunes (tramas de sockets, Kafka, colores...) están en wm_common.py
-from wm_common import (ConnectionClosed, KafkaBus, ProtocolError, T_CMD, T_EVT, T_REQ,
-                       color, connect, env, log, new_id, parse_hostport, poll_json, split_msg)
+from wm_common import (ConnectionClosed, CryptoError, KafkaBus, ProtocolError, T_CMD, T_EVT, T_REQ,
+                       color, connect, env, key_fingerprint, log, new_id, new_key, parse_hostport,
+                       poll_json, seal, split_msg, unseal)
+
+HB_EVERY = 2          # s entre latidos cifrados del engine a la Central
+HB_TIMEOUT = 7        # s sin ninguna respuesta descifrable de la Central
+
 
 def read_key():
     """Espera una tecla (sin Enter) y restaura el terminal. '' si stdin se cierra."""
@@ -87,11 +92,22 @@ class Engine:
         self.wake = threading.Event()
         self.tag = "WS ENGINE"
         self._last_status = None
+        self.key = None                 # clave simétrica de la WS (la entrega WM_Central vía el monitor)
+        self.tampered = None            # opción [4]: clave local alterada para probar el error de cifrado
+        self.crypto_error = ""          # "Mensajes con WM_Central no comprensibles"
+        self.last_ok = 0.0              # último mensaje de la Central descifrado correctamente
+        self.weather_hold = False       # alerta climática: termina el riego y queda fuera de servicio
+        self.weather_cmd_ts = 0.0       # última orden de clima recibida por Kafka (manda sobre el PING)
 
     # ---utilidades
     def say(self, msg, col=None):
         log(self.tag, msg, col)
 
+
+    def active_key(self):
+        return self.tampered or self.key
+
+    
     def status(self):
         if not self.monitor_up:
             return ("AVERIADA (sin monitor)", "red")
