@@ -223,6 +223,80 @@ def client_ssl_context(cafile=None):
     
     return ctx
 
+try:
+    from cryptography.fernet import Fernet, InvalidToken
+except ImportError:
+    Fernet = None
+    InvalidToken = Exception
+
+class CryptoError(Exception):
+
+def new_key():
+    return Fernet.generate_key().decode()
+
+def key_fingerprint(key):
+    return sha256(key)[:10] if key else ""
+
+def encrypt_obj(key, obj):
+    obj = dict(obj)
+    obj.setdefault("ts", time.time())
+    return Fernet(key.encode()).encrypt(json.dumps(obj).encode(FORMAT)).decode()
+
+def decrypt_obj(key, token):
+    try:
+        return json.loads(Fernet(key.encode()).decrypt(token.encode()).decode(FORMAT))
+    except (InvalidToken, ValueError, TypeError, AttributeError) as e:
+        raise CryptoError(f"mensaje no comprensible ({e.__class__.__name__})")
+
+#sobre para kafka
+def seal(ws_id, key, obj):
+    return {"ws": ws_id, "enc": encrypt_obj(key, obj)}
+
+def unseal(key, envelope):
+
+    if not key:
+        raise CryptoError("no hay clave de cifrado para esta WS")
+    
+    m = decrypt_obj(key, envelope.get("enc", ""))
+
+    if m.get("ws") != envelope.get("ws"):
+        raise CryptoError("el ID del sobre no coincide con el del mensaje")
+    return m
+
+
+
+
+#Cliente REST
+#si no se puede conectar
+class HttpUnavailable(Exception):
+
+def http_json(method, url, body=None, headers=None, timeout=5, ssl_ctx=None):
+
+    data = json.dumps(body).encode() if body is not None else None
+    h = {"Accept": "application/json"}
+    if data is not None:
+        h["Content-Type"] = "application/json"
+    h.update(headers or {})
+    req = urllib.request.Request(url, data=data, headers=h, method=method)
+
+
+    if url.startswith("https") and ssl_ctx is None:
+        ssl_ctx = client_ssl_context()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx if url.startswith("https") else None) as r:
+            raw = r.read()
+            code = r.status
+    except urllib.error.HTTPError as e:
+        raw, code = e.read(), e.code
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise HttpUnavailable(str(getattr(e, "reason", e)))
+    
+    try:
+        return code, json.loads(raw.decode() or "{}")
+    except ValueError:
+        return code, {"raw": raw.decode(errors="replace")}
+
+
 #Kafka
 T_REQ = "wm.requests"        # FO / WS (riego manual) -> Central : REQ; FO -> Central : PAUSE, RESUME, STOP
 T_CMD = "wm.ws.commands"     # Central -> Engine : START, STOP, PAUSE, RESUME, BLOCK, ACTIVATE, DENIED
