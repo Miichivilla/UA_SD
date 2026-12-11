@@ -1,10 +1,25 @@
+import hashlib
 import json
 import os
 import socket
+import ssl
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+
+
+def _set_timezone():
+    """Hora de España en logs y auditoría (los contenedores usan UTC por defecto).
+    Se usa la regla POSIX porque la imagen python:slim no trae el paquete tzdata."""
+    os.environ["TZ"] = os.environ.get("TZ") or "CET-1CEST,M3.5.0,M10.5.0/3"
+    if hasattr(time, "tzset"):      # tzset no existe en Windows
+        time.tzset()
+
+
+_set_timezone()
 
 # 1. utilidades
 _COLORS = {
@@ -48,7 +63,21 @@ def split_msg(msg):
     """'CODIGO#campo1#campo2' -> ['CODIGO', 'campo1', 'campo2']"""
     return (msg or "").split("#")
 
-# ============================================================================ 2. sockets
+def local_ip():
+    """IP local de la máquina (la que se usaría para salir a Internet)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))          
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+def sha256(text):
+    return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
+
+# ============================= 2. sockets
 # Trama:  <STX> DATA <ETX> <LRC>     LRC = XOR byte a byte de DATA
 # El receptor responde con <ACK> si el LRC es correcto o <NACK> si no (el emisor reintenta).
 STX, ETX, ACK, NACK = b"\x02", b"\x03", b"\x06", b"\x15"
@@ -77,8 +106,7 @@ def build_frame(text: str) -> bytes:
 
 class FramedConn:
     """Conexión TCP que intercambia mensajes de texto empaquetados en tramas.
-    Los protocolos de la práctica son siempre 'pregunta -> respuesta', así que no
-    hay dos mensajes cruzándose a la vez por el mismo socket."""
+    Los protocolos de la práctica son siempre 'pregunta -> respuesta'"""
 
     def __init__(self, sock, peer=None):
         self.sock = sock
@@ -145,23 +173,153 @@ class FramedConn:
         except OSError:
             pass
 
-def connect(host, port, timeout=5):
+def connect(host, port, timeout=5, ssl_ctx=None):
+    """Abre una conexión TCP. Si se pasa ssl_ctx, la conexión va cifrada con TLS (socket seguro)."""
     s = socket.create_connection((host, int(port)), timeout=timeout)
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    if ssl_ctx is not None:
+        s = ssl_ctx.wrap_socket(s, server_hostname=host)
     return FramedConn(s, (host, port))
 
-# ============================================================================ 3. Kafka
-T_REQ = "wm.requests"        # FO / WS (riego manual) -> Central : peticiones de riego
-T_CMD = "wm.ws.commands"     # Central -> Engine : START, STOP, BLOCK, ACTIVATE, DENIED
-T_EVT = "wm.ws.events"       # Engine -> Central : START_ACK/NACK, TELEMETRY, END
-T_FO = "wm.fo.notify"        # Central -> FO : INFO, AUTHORIZED, DENIED, TELEMETRY, INCIDENT, END
+# ======================== 3. seguridad
+# --- 3.1 TLS (sockets seguros y HTTPS) --------------------------------------
+#  el servidor carga un certificado y el cliente envuelve el socket con wrap_socket(). 
+def ensure_cert(cert_path, key_path, common_name="WaterManagement"):
+    """Genera un certificado autofirmado (RSA 2048, 10 años) si todavía no existe."""
+    if os.path.exists(cert_path) and os.path.exists(key_path):
+        return
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COUNTRY_NAME, "ES"),
+                      x509.NameAttribute(NameOID.LOCALITY_NAME, "Alicante"),
+                      x509.NameAttribute(NameOID.ORGANIZATION_NAME, "UA - SD"),
+                      x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+    now = datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=3650))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost"), x509.DNSName(common_name)]),
+                           critical=False)
+            .sign(key, hashes.SHA256()))
+    os.makedirs(os.path.dirname(os.path.abspath(cert_path)), exist_ok=True)
+    with open(key_path, "wb") as f:
+        f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+                                  serialization.NoEncryption()))
+    with open(cert_path, "wb") as f:
+        f.write(cert.public_bytes(serialization.Encoding.PEM))
+    try:
+        os.chmod(key_path, 0o600)
+    except OSError:
+        pass
+
+def server_ssl_context(cert_path, key_path, common_name="WaterManagement"):
+    ensure_cert(cert_path, key_path, common_name)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(cert_path, key_path)
+    return ctx
+
+def client_ssl_context(cafile=None):
+    """Contexto TLS de cliente. Si se indica 'cafile' (el certificado del servidor) se verifica;
+    si no, se acepta el certificado autofirmado sin verificar. El canal va cifrado en ambos casos."""
+    if cafile:
+        ctx = ssl.create_default_context(cafile=cafile)
+        ctx.check_hostname = False          # certificado autofirmado: el CN puede no coincidir con el host
+        return ctx
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
+
+# --- 3.2 Cifrado simétrico de los mensajes (Fernet = AES-128-CBC + HMAC-SHA256) ---
+try:
+    from cryptography.fernet import Fernet, InvalidToken
+except ImportError:            # el FO no necesita cifrado
+    Fernet = None
+    InvalidToken = Exception
+
+class CryptoError(Exception):
+    """Mensaje que no se puede descifrar (clave distinta, mensaje alterado o mal formado)."""
+
+def new_key():
+    """Clave simétrica nueva (32 bytes aleatorios en base64)."""
+    return Fernet.generate_key().decode()
+
+def key_fingerprint(key):
+    """Huella corta de una clave, para mostrarla sin revelar la clave."""
+    return sha256(key)[:10] if key else ""
+
+def encrypt_obj(key, obj):
+    obj = dict(obj)
+    obj.setdefault("ts", time.time())
+    return Fernet(key.encode()).encrypt(json.dumps(obj).encode(FORMAT)).decode()
+
+def decrypt_obj(key, token):
+    try:
+        return json.loads(Fernet(key.encode()).decrypt(token.encode()).decode(FORMAT))
+    except (InvalidToken, ValueError, TypeError, AttributeError) as e:
+        raise CryptoError(f"mensaje no comprensible ({e.__class__.__name__})")
+
+def seal(ws_id, key, obj):
+    """Sobre que viaja por Kafka: solo el ID de la WS va en claro (para saber qué clave usar)."""
+    return {"ws": ws_id, "enc": encrypt_obj(key, obj)}
+
+def unseal(key, envelope):
+    if not key:
+        raise CryptoError("no hay clave de cifrado para esta WS")
+    m = decrypt_obj(key, envelope.get("enc", ""))
+    if m.get("ws") != envelope.get("ws"):
+        raise CryptoError("el ID del sobre no coincide con el del mensaje")
+    return m
+
+# --- 3.3 Cliente HTTP/HTTPS con JSON (Registry, API_Central, OpenWeather) ----
+class HttpUnavailable(Exception):
+    """No se pudo conectar con el servidor HTTP."""
+
+def http_json(method, url, body=None, headers=None, timeout=5, ssl_ctx=None):
+    """Petición HTTP(S) con cuerpo JSON. Devuelve (código, dict). Lanza HttpUnavailable si no conecta."""
+    data = json.dumps(body).encode() if body is not None else None
+    h = {"Accept": "application/json"}
+    if data is not None:
+        h["Content-Type"] = "application/json"
+    h.update(headers or {})
+    req = urllib.request.Request(url, data=data, headers=h, method=method)
+    if url.startswith("https") and ssl_ctx is None:
+        ssl_ctx = client_ssl_context()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx if url.startswith("https") else None) as r:
+            raw = r.read()
+            code = r.status
+    except urllib.error.HTTPError as e:
+        raw, code = e.read(), e.code
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise HttpUnavailable(str(getattr(e, "reason", e)))
+    try:
+        return code, json.loads(raw.decode() or "{}")
+    except ValueError:
+        return code, {"raw": raw.decode(errors="replace")}
+
+# ============================ 4. Kafka
+T_REQ = "wm.requests"        # FO / WS (riego manual) -> Central : REQ; FO -> Central : PAUSE, RESUME, STOP
+T_CMD = "wm.ws.commands"     # Central -> Engine : START, STOP, PAUSE, RESUME, BLOCK, ACTIVATE, DENIED,
+                             #                     WEATHER_ALERT, WEATHER_OK, HB_ACK (cifrados)
+T_EVT = "wm.ws.events"       # Engine -> Central : START_ACK/NACK, TELEMETRY, PAUSED, RESUMED, END, HB (cifrados)
+T_FO = "wm.fo.notify"        # Central -> FO : INFO, AUTHORIZED, DENIED, TELEMETRY, INCIDENT, PAUSED, RESUMED,
+                             #                 CTRL_ERR, END
 T_STATUS = "wm.status"       # Central -> todos : estado de todas las WS cada segundo (latido)
-ALL_TOPICS = [T_REQ, T_CMD, T_EVT, T_FO, T_STATUS]
+T_STATE = "wm.central.state" # Central -> API_Central : foto completa del estado (cada segundo)
+T_CTL = "wm.central.ctl"     # API_Central -> Central : órdenes del Front y alertas de WM_W
+ALL_TOPICS = [T_REQ, T_CMD, T_EVT, T_FO, T_STATUS, T_STATE, T_CTL]
 
 try:
     from confluent_kafka import Consumer, KafkaError, KafkaException, Producer, TopicPartition, OFFSET_END
     from confluent_kafka.admin import AdminClient, NewTopic
-except ImportError:            # permite importar el módulo sin Kafka (p. ej. el Monitor)
+except ImportError:            # permite importar el módulo sin Kafka (p. ej. el Monitor o el Registry)
     Producer = None
 
 
@@ -182,10 +340,13 @@ class KafkaBus:
             "acks": "all",
             "enable.idempotence": True,               # sin duplicados al reintentar
             "message.timeout.ms": 15000,
+            "message.max.bytes": 2000000,
         })
 
     def ensure_topics(self):
-        cfg = {T_STATUS: {"retention.ms": "60000"}}  # el latido no hace falta guardarlo
+        # los latidos y la foto del estado no hace falta guardarlos mucho tiempo
+        cfg = {T_STATUS: {"retention.ms": "60000"}, T_STATE: {"retention.ms": "60000"},
+               T_CTL: {"retention.ms": "600000"}}
         new = [NewTopic(t, num_partitions=1, replication_factor=1, config=cfg.get(t, {}))
                for t in ALL_TOPICS]
         for t, fut in self.admin.create_topics(new).items():
@@ -231,14 +392,6 @@ class KafkaBus:
             for p in md.topics[t].partitions:
                 parts.append(TopicPartition(t, p, OFFSET_END))
         c.assign(parts)
-        return c
-
-    def group_consumer(self, topics, group):
-        """Consumidor con grupo: guarda por dónde va (offset). Si el proceso se cae,
-        al volver continúa donde lo dejó -> no se pierde ningún mensaje."""
-        c = Consumer({"bootstrap.servers": self.bootstrap, "group.id": group,
-                      "enable.auto.commit": True, "auto.offset.reset": "earliest"})
-        c.subscribe(topics)
         return c
 
 def poll_json(consumer, timeout=1.0):
