@@ -1,0 +1,344 @@
+{
+  "info": {
+    "name": "API_Central",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "api_url",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "ws_id",
+      "value": "WS01"
+    }
+  ],
+  "item": [
+    {
+      "name": "Estado completo (Front)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{api_url}}/api/state",
+          "host": [
+            "{{api_url}}"
+          ],
+          "path": [
+            "api",
+            "state"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Estado de los servicios",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{api_url}}/api/status",
+          "host": [
+            "{{api_url}}"
+          ],
+          "path": [
+            "api",
+            "status"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Estaciones",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{api_url}}/api/ws",
+          "host": [
+            "{{api_url}}"
+          ],
+          "path": [
+            "api",
+            "ws"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Una estación",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{api_url}}/api/ws/{{ws_id}}",
+          "host": [
+            "{{api_url}}"
+          ],
+          "path": [
+            "api",
+            "ws",
+            "{{ws_id}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Operarios",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{api_url}}/api/operators",
+          "host": [
+            "{{api_url}}"
+          ],
+          "path": [
+            "api",
+            "operators"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Riegos",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{api_url}}/api/waterings",
+          "host": [
+            "{{api_url}}"
+          ],
+          "path": [
+            "api",
+            "waterings"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Clima",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{api_url}}/api/weather",
+          "host": [
+            "{{api_url}}"
+          ],
+          "path": [
+            "api",
+            "weather"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Alertas activas",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{api_url}}/api/alerts",
+          "host": [
+            "{{api_url}}"
+          ],
+          "path": [
+            "api",
+            "alerts"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Eventos",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{api_url}}/api/events",
+          "host": [
+            "{{api_url}}"
+          ],
+          "path": [
+            "api",
+            "events"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Auditoría",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{api_url}}/api/audit",
+          "host": [
+            "{{api_url}}"
+          ],
+          "path": [
+            "api",
+            "audit"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Iniciar riego",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{api_url}}/api/ws/{{ws_id}}/watering",
+          "host": [
+            "{{api_url}}"
+          ],
+          "path": [
+            "api",
+            "ws",
+            "{{ws_id}}",
+            "watering"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"duration\": 20\n}"
+        }
+      }
+    },
+    {
+      "name": "Bloquear",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{api_url}}/api/ws/{{ws_id}}",
+          "host": [
+            "{{api_url}}"
+          ],
+          "path": [
+            "api",
+            "ws",
+            "{{ws_id}}"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"blocked\": true\n}"
+        }
+      }
+    },
+    {
+      "name": "Activar",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{api_url}}/api/ws/{{ws_id}}",
+          "host": [
+            "{{api_url}}"
+          ],
+          "path": [
+            "api",
+            "ws",
+            "{{ws_id}}"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"blocked\": false\n}"
+        }
+      }
+    },
+    {
+      "name": "Restaurar (revocar) claves",
+      "request": {
+        "method": "DELETE",
+        "header": [],
+        "url": {
+          "raw": "{{api_url}}/api/ws/{{ws_id}}/key",
+          "host": [
+            "{{api_url}}"
+          ],
+          "path": [
+            "api",
+            "ws",
+            "{{ws_id}}",
+            "key"
+          ]
+        }
+      }
+    },
+    {
+      "name": "WM_W: alerta climática",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{api_url}}/api/weather/{{ws_id}}",
+          "host": [
+            "{{api_url}}"
+          ],
+          "path": [
+            "api",
+            "weather",
+            "{{ws_id}}"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"city\": \"Oslo\",\n  \"temp\": -4.2,\n  \"desc\": \"nieve\",\n  \"alert\": true,\n  \"reason\": \"temperatura bajo 0 ºC\"\n}"
+        }
+      }
+    },
+    {
+      "name": "WM_W: cancelar alerta",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{api_url}}/api/weather/{{ws_id}}",
+          "host": [
+            "{{api_url}}"
+          ],
+          "path": [
+            "api",
+            "weather",
+            "{{ws_id}}"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"city\": \"Alicante\",\n  \"temp\": 18.0,\n  \"desc\": \"despejado\",\n  \"alert\": false\n}"
+        }
+      }
+    }
+  ]
+}
