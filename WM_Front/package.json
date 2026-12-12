@@ -1,0 +1,12 @@
+{
+  "name": "wm_front",
+  "version": "2.0.0",
+  "description": "Front web de WaterManagement (consume API_Central)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "keywords": ["SD", "WaterManagement", "API REST"],
+  "author": "Imran Moucherif Younsi, Michelle Estefania Villa Pacho",
+  "license": "ISC"
+}

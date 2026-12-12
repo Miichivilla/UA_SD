@@ -518,6 +518,8 @@ class Engine:
             c_up = m[1] == "1"
             if c_up != self.central_up:
                 self.central_up, changed = c_up, True
+                self.last_ok = time.time()
+                
                 self.say("Conexión con WM_Central RESTABLECIDA" if c_up else
                          "Imposible conectar con WM_Central (el riego en curso continúa hasta finalizar)",
                          "green" if c_up else "red")
