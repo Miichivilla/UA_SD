@@ -4,13 +4,11 @@ import socket
 import threading
 import time
 import uuid
-from datetime import datetime
-from cryptography.fernet import Fernet, InvalidToken
+import ssl
+import urllib.error
+import urllib.request
 import hashlib
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.x509.oid import NameOID
+from datetime import datetime, timedelta, timezone
 
 # 1. utilidades
 _COLORS = {
@@ -57,6 +55,19 @@ def split_msg(msg):
 
 def sha256(text):
     return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
+
+
+def local_ip():
+    #IP local de la máquina (la que se usaría para salir a Internet).
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
 
 #sockets
 # Trama:  <STX> DATA <ETX> <LRC>     LRC = XOR byte a byte de DATA
@@ -169,6 +180,11 @@ def connect(host, port, timeout=5, ssl_ctx = None):
 def ensure_cert(cert_path, key_path, common_name="WaterManagement"):
     if os.path.exists(cert_path) and os.path.exists(key_path):
         return
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
     
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -230,6 +246,7 @@ except ImportError:
     InvalidToken = Exception
 
 class CryptoError(Exception):
+        """Mensaje que no se puede descifrar (clave distinta, mensaje alterado o mal formado)."""
 
 def new_key():
     return Fernet.generate_key().decode()
@@ -269,6 +286,7 @@ def unseal(key, envelope):
 #Cliente REST
 #si no se puede conectar
 class HttpUnavailable(Exception):
+        """No se pudo conectar con el servidor HTTP."""
 
 def http_json(method, url, body=None, headers=None, timeout=5, ssl_ctx=None):
 
@@ -303,8 +321,9 @@ T_CMD = "wm.ws.commands"     # Central -> Engine : START, STOP, PAUSE, RESUME, B
 T_EVT = "wm.ws.events"       # Engine -> Central : START_ACK/NACK, TELEMETRY, PAUSED, RESUMED, END
 T_FO = "wm.fo.notify"        # Central -> FO : INFO, AUTHORIZED, DENIED, TELEMETRY, INCIDENT, PAUSED, RESUMED, CTRL_ERR, END
 T_STATUS = "wm.status"       # Central -> todos : estado de todas las WS cada segundo (latido)
-ALL_TOPICS = [T_REQ, T_CMD, T_EVT, T_FO, T_STATUS]
-
+T_STATE = "wm.central.state" # Central -> API_Central : foto completa del estado (cada segundo)
+T_CTL = "wm.central.ctl"     # API_Central -> Central : órdenes del Front y alertas de WM_W
+ALL_TOPICS = [T_REQ, T_CMD, T_EVT, T_FO, T_STATUS, T_STATE, T_CTL]
 try:
     from confluent_kafka import Consumer, KafkaError, KafkaException, Producer, TopicPartition, OFFSET_END
     from confluent_kafka.admin import AdminClient, NewTopic
@@ -328,11 +347,13 @@ class KafkaBus:
             "client.id": client_id,
             "acks": "all",
             "enable.idempotence": True,               # sin duplicados al reintentar
-            "message.timeout.ms": 15000,
+            "message.timeout.ms": 15000, 
+            "message.max.bytes": 2000000,
         })
 
     def ensure_topics(self):
-        cfg = {T_STATUS: {"retention.ms": "60000"}}  # el latido no hace falta guardarlo
+        cfg = {T_STATUS: {"retention.ms": "60000"}, T_STATE: {"retention.ms": "60000"}, T_CTL: {"retention.ms": "600000"}}
+
         new = [NewTopic(t, num_partitions=1, replication_factor=1, config=cfg.get(t, {}))
                for t in ALL_TOPICS]
         for t, fut in self.admin.create_topics(new).items():
