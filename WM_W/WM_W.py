@@ -282,11 +282,19 @@ class WeatherOffice:
             else:
                 say(f"{ws} ({info['city']}): {info['temp']} ºC, {info['desc']} → clima adecuado", "gray")
 
+                changed = ((info["alert"], info["city"], info["error"]) !=
+                   (prev.get("alert"), prev.get("city"), prev.get("error")))
+                
         self.last[ws] = info
-        code, _ = self.api("PUT", f"/api/weather/{ws}", info)
+        if not changed and ws in self.sent:
+            return                      # sin cambios y ya entregado: no se avisa a la Central
 
+        
+        code, _ = self.api("PUT", f"/api/weather/{ws}", info)
         if code in (200, 202):
             self.sent.add(ws)
+        else:
+            self.sent.discard(ws)       # no llegó: se reintenta en el siguiente ciclo
 
     def loop(self):
         while True:
