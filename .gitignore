@@ -1,3 +1,13 @@
 cliente_concurrente.py
 server.py
 test_kafka.py
+
+certs/
+*.pem
+*.db
+.env
+audit.log
+claves_ws.json
+data/
+wm_w_config.json
+__pycache__/
